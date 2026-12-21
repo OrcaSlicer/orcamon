@@ -117,7 +117,7 @@ Drive the app through the **orcaslicer MCP tools**, following the `orcaslicer-mc
 
 ```
 orcamon-app launch                                   # this run's nightly, on this run's datadir
-orcamon-app launch --printer "<model>@<nozzle>" --vendor <Vendor> --fresh   # a vendor printer, new datadir
+orcamon-app launch --fresh                           # the same, on a new empty datadir
 orcamon-app builds                                   # the builds on this machine; launch --build <name>
 orcamon-app fetch-release v2.5.4                     # fetch a stable release, then launch --build v2.5.4
 orcamon-app stop
@@ -125,6 +125,10 @@ orcamon-app stop
 
 On Linux the app runs on a private headless screen. On macOS and Windows it opens on the runner's
 desktop: work only with its own window, through the tools.
+
+**Run `orcamon-app` and `orcamon-browse` as commands of their own**: not after `cd`, not in a pipe or
+a chain (`|`, `&&`, `;`), with no redirect but `2>&1`. Your shell runs commands in a sandbox where the
+app's screen can't start, and only a call that is nothing but these commands runs outside it.
 
 - Every path you pass to a tool is absolute.
 - **Load reporters' files from `inputs/`**, never from `inputs/.originals/`. A guard refuses to load a

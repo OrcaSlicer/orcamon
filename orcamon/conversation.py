@@ -106,12 +106,18 @@ def restore(repo, number, idir):
             return "none yet"
         sid = _place(src, number, idir)
         return f"from {src}" + ("" if sid else " (no session)")
+    art, ignored = None, 0
     try:
-        art = github.latest_artifact(repo, artifact_name(number))
+        for candidate in github.artifacts(repo, artifact_name(number)):
+            if github.saved_by_orcamon(repo, candidate):
+                art = candidate
+                break
+            ignored += 1
     except (github.GitHubError, OSError) as e:
         return f"none: the artifact list failed ({e})"
+    note = f"; ignored {ignored} artifact(s) not saved by orcamon's workflow" if ignored else ""
     if not art:
-        return "none yet"
+        return "none yet" + note
     with tempfile.TemporaryDirectory() as tmp:
         try:
             github.download_artifact(repo, art["id"], os.path.join(tmp, "c.zip"))
@@ -119,7 +125,7 @@ def restore(repo, number, idir):
         except (github.GitHubError, OSError, zipfile.BadZipFile) as e:
             return f"none: artifact {art['id']} could not be read ({e})"
         sid = _place(os.path.join(tmp, "x"), number, idir)
-    return f"artifact {art['id']} of {art.get('created_at', '?')}" + ("" if sid else " (no session)")
+    return f"artifact {art['id']} of {art.get('created_at', '?')}" + ("" if sid else " (no session)") + note
 
 
 # ---- pack ----------------------------------------------------------------------------------------

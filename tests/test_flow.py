@@ -228,17 +228,27 @@ class ConversationTest(TempHome):
             z.writestr("hist_7.jsonl", '{"type": "run_start", "run": "1"}\n')
             z.writestr("session-id.txt", self.SID + "\n")
             z.writestr(f"session/{self.SID}.jsonl", "{}\n")
+        planted = {"id": 10, "created_at": "2026-12-21T00:00:00Z"}
         art = {"id": 9, "created_at": "2026-12-20T00:00:00Z"}
-        with mock.patch.object(github, "latest_artifact", return_value=art), \
-                mock.patch.object(github, "download_artifact", side_effect=lambda r, i, dest: os.replace(src, dest)):
-            self.assertEqual(conversation.restore("o/r", 7, self.idir), "artifact 9 of 2026-12-20T00:00:00Z")
+        downloaded = []
+
+        def download(repo, art_id, dest):
+            downloaded.append(art_id)
+            os.replace(src, dest)
+        with mock.patch.object(github, "artifacts", return_value=[planted, art]), \
+                mock.patch.object(github, "saved_by_orcamon", side_effect=lambda repo, a: a is art), \
+                mock.patch.object(github, "download_artifact", side_effect=download):
+            self.assertEqual(conversation.restore("o/r", 7, self.idir),
+                             "artifact 9 of 2026-12-20T00:00:00Z; ignored 1 artifact(s) not saved by orcamon's workflow")
+        self.assertEqual(downloaded, [9])  # never the planted one
         self.assertIsNotNone(conversation.session_file(self.idir, self.SID))
 
     def test_an_artifact_with_unsafe_paths_is_ignored(self):
         src = os.path.join(self.tmp, "c.zip")
         with zipfile.ZipFile(src, "w") as z:
             z.writestr("../../escape.txt", "x")
-        with mock.patch.object(github, "latest_artifact", return_value={"id": 9}), \
+        with mock.patch.object(github, "artifacts", return_value=[{"id": 9}]), \
+                mock.patch.object(github, "saved_by_orcamon", return_value=True), \
                 mock.patch.object(github, "download_artifact", side_effect=lambda r, i, dest: os.replace(src, dest)):
             self.assertIn("could not be read", conversation.restore("o/r", 7, self.idir))
         self.assertFalse(os.path.exists(os.path.join(self.home, "escape.txt")))
@@ -258,3 +268,33 @@ class IssueNumberTest(TempHome):
         self.event("workflow_dispatch", {"inputs": {"issue": "#12"}})
         with self.assertRaises(SystemExit):
             common.issue_number()
+
+
+class SavedByOrcamonTest(TempHome):
+    REPO = "OrcaSlicer/OrcaSlicer"
+    RUN = {"path": ".github/workflows/orcamon.yml", "event": "workflow_dispatch",
+           "head_repository": {"full_name": "OrcaSlicer/OrcaSlicer"}}
+
+    def artifact(self, **run_ref):
+        return {"id": 1, "workflow_run": dict({"id": 5, "repository_id": 1, "head_repository_id": 1,
+                                               "head_branch": "main"}, **run_ref)}
+
+    def check(self, artifact, run=None):
+        with mock.patch.object(github, "get_optional", return_value=run or self.RUN) as get:
+            return github.saved_by_orcamon(self.REPO, artifact), get.call_count
+
+    def test_orcamon_runs_only(self):
+        self.assertEqual(self.check(self.artifact()), (True, 1))
+        self.assertEqual(self.check(self.artifact(head_repository_id=2)), (False, 0))  # a fork's run
+        self.assertEqual(self.check(self.artifact(head_branch="feature")), (False, 0))
+        self.assertFalse(self.check(self.artifact(), dict(self.RUN, path=".github/workflows/other.yml"))[0])
+        self.assertFalse(self.check(self.artifact(), dict(self.RUN, event="pull_request"))[0])
+        self.assertFalse(self.check(self.artifact(), dict(self.RUN, head_repository={"full_name": "x/OrcaSlicer"}))[0])
+        self.assertEqual(self.check({"id": 1}), (False, 0))
+
+    def test_the_workflow_this_job_runs(self):
+        os.environ["GITHUB_WORKFLOW_REF"] = "OrcaSlicer/OrcaSlicer/.github/workflows/bot.yml@refs/heads/trunk"
+        self.assertEqual(github.orcamon_workflow(self.REPO), (".github/workflows/bot.yml", "trunk"))
+        run = dict(self.RUN, path=".github/workflows/bot.yml")
+        self.assertTrue(self.check(self.artifact(head_branch="trunk"), run)[0])
+        self.assertFalse(self.check(self.artifact(), run)[0])  # main is not this workflow's branch

@@ -7,6 +7,7 @@ without one), which keeps `orcamon try` by hand simple.
 
 import json
 import os
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -131,12 +132,39 @@ def remove_label(repo, number, name):
             raise
 
 
-def latest_artifact(repo, name):
-    """The newest unexpired artifact called name, or None."""
-    data = get(f"repos/{repo}/actions/artifacts?name={quote(name)}&per_page=20")
+def artifacts(repo, name):
+    """The unexpired artifacts called name, newest first."""
+    data = get(f"repos/{repo}/actions/artifacts?name={quote(name)}&per_page=100")
     found = [a for a in (data or {}).get("artifacts", []) if not a.get("expired")]
     found.sort(key=lambda a: a.get("created_at") or "", reverse=True)
-    return found[0] if found else None
+    return found
+
+
+ORCAMON_WORKFLOW = ".github/workflows/orcamon.yml"
+ORCAMON_EVENTS = ("issues", "issue_comment", "workflow_dispatch")
+
+
+def orcamon_workflow(repo):
+    """(path, branch) of orcamon's workflow in repo: the one this job runs (GITHUB_WORKFLOW_REF), else
+    orcamon.yml on main."""
+    ref = os.environ.get("GITHUB_WORKFLOW_REF") or ""
+    m = re.fullmatch(re.escape(repo) + r"/(.+)@refs/heads/(.+)", ref, re.I)
+    return (m.group(1), m.group(2)) if m else (ORCAMON_WORKFLOW, "main")
+
+
+def saved_by_orcamon(repo, artifact):
+    """Whether orcamon's own workflow saved artifact: the run that made it ran that workflow, on the
+    repository's own branch (not a fork's), for an issue, a comment or the Actions page. Any run in the
+    repository can upload an artifact, a fork's pull request included, and a conversation planted under an
+    issue's name would steer the bot's next run on that issue."""
+    run_ref = artifact.get("workflow_run") or {}
+    path, branch = orcamon_workflow(repo)
+    if (not run_ref.get("id") or run_ref.get("head_repository_id") != run_ref.get("repository_id")
+            or run_ref.get("head_branch") != branch):
+        return False
+    run = get_optional(f"repos/{repo}/actions/runs/{int(run_ref['id'])}")
+    return (bool(run) and run.get("path") == path and run.get("event") in ORCAMON_EVENTS
+            and ((run.get("head_repository") or {}).get("full_name") or "").lower() == repo.lower())
 
 
 def download_artifact(repo, artifact_id, dest):

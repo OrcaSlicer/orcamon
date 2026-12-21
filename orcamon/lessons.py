@@ -17,17 +17,18 @@ from . import common, github, hist
 
 def recent_artifacts(repo, days):
     cutoff = common.iso(common.utcnow() - dt.timedelta(days=days))
-    newest = {}
+    recent = []
     for page in range(1, 20):
         data = github.get(f"repos/{repo}/actions/artifacts?per_page=100&page={page}")
         arts = (data or {}).get("artifacts") or []
-        for a in arts:
-            name = a.get("name") or ""
-            if name.startswith("orcamon-conversation-") and not a.get("expired") and (a.get("created_at") or "") >= cutoff:
-                if name not in newest or a["created_at"] > newest[name]["created_at"]:
-                    newest[name] = a
+        recent += [a for a in arts if (a.get("name") or "").startswith("orcamon-conversation-")
+                   and not a.get("expired") and (a.get("created_at") or "") >= cutoff]
         if len(arts) < 100 or (arts and (arts[-1].get("created_at") or "") < cutoff):
             break
+    newest = {}  # per issue, the newest that orcamon's own workflow saved
+    for a in sorted(recent, key=lambda a: a["created_at"], reverse=True):
+        if a["name"] not in newest and github.saved_by_orcamon(repo, a):
+            newest[a["name"]] = a
     return sorted(newest.values(), key=lambda a: a["name"])
 
 

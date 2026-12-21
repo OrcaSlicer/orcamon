@@ -25,6 +25,9 @@
       "Read(~/.claude/.credentials.json)"
     ]
   },
+  "sandbox": {
+    "excludedCommands": ["orcamon-app:*", "orcamon-browse:*"]
+  },
   "hooks": {
     "PreToolUse": [
       {
