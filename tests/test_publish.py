@@ -1,0 +1,195 @@
+import json
+import os
+import unittest
+from unittest import mock
+
+from helpers import TempHome, claude_record
+
+from orcamon import common, github, hist, prepare, publish, verify
+
+
+class PublishTextTest(unittest.TestCase):
+    def test_validate(self):
+        ok = {"status": "reproduced", "classification": "bug", "summary": "x", "comment": "### hi"}
+        self.assertEqual(publish.validate(ok), [])
+        self.assertTrue(publish.validate(None))
+        self.assertTrue(publish.validate({"status": "maybe"}))
+        self.assertTrue(publish.validate(dict(ok, comment="")))  # nothing to post
+        self.assertTrue(publish.validate({"status": "out_of_scope"}))  # needs a scope_reason
+        self.assertEqual(publish.validate({"status": "out_of_scope", "scope_reason": "feature request"}), [])
+
+    def test_outcome(self):
+        self.assertEqual(publish.outcome({"status": "reproduced"}, True), (True, ["bug", "bot verified"], []))
+        self.assertEqual(publish.outcome({"status": "reproduced"}, False), (True, [], ["bot verified"]))
+        self.assertEqual(publish.outcome({"status": "not_reproduced"}, False), (True, [], ["bot verified"]))
+        self.assertEqual(publish.outcome({"status": "needs_info"}, False), (True, ["Need more information"], []))
+        self.assertEqual(publish.outcome({"status": "out_of_scope"}, False), (True, [], []))
+        self.assertEqual(publish.outcome({"status": "error"}, False), (False, [], []))
+
+    def test_clean_text(self):
+        text = ("Thanks @reporter, see [this](https://evil.example/x) and https://evil.example/y, "
+                "[the PR](https://github.com/OrcaSlicer/OrcaSlicer/pull/1), mail a@b.c, `@decorator`.")
+        out = publish.clean_text(text)
+        self.assertIn("@​reporter", out)
+        self.assertNotIn("evil.example", out)
+        self.assertIn("this and (link removed)", out)
+        self.assertIn("[the PR](https://github.com/OrcaSlicer/OrcaSlicer/pull/1)", out)
+        self.assertIn("a@b.c", out)
+        self.assertIn("`@decorator`", out)
+        self.assertEqual(publish.clean_text("see https://evil.example/x."), "see (link removed).")
+
+    def test_leaks(self):
+        self.assertIsNone(publish.leaks("all fine"))
+        self.assertIn("credential", publish.leaks("token sk-ant-oat01-abcdefghijklmnop"))
+        self.assertIn("credential", publish.leaks("ghs_" + "a" * 36))
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "plain-looking-value"}):
+            self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", publish.leaks("x plain-looking-value y"))
+
+
+class ComposeTest(TempHome):
+    def setUp(self):
+        super().setUp()
+        self.idir = common.issue_dir(42)
+        self.edir = common.evidence_dir(42)
+        os.makedirs(self.edir)
+
+    def test_out_of_scope_posts_the_exact_text(self):
+        body, att = publish.compose({"status": "out_of_scope", "comment": "anything"}, {}, self.edir, self.idir, "7", None)
+        self.assertEqual((body, att), ("Orca bot: not orcamon's business", []))
+
+    def test_reproduced(self):
+        comment = "### 🤖 orcamon\n\n![bug](./bug.png)\n![gone](./missing.png)\n![key](./../../secret.png)\n\n<!-- replay -->\n"
+        self.write(os.path.join(self.edir, "7-bug.png"), "png")
+        self.write(os.path.join(self.edir, "6-bug.png"), "an older run's")
+        self.write(os.path.join(self.edir, "7-repro.mp4"), "mp4")
+        self.write(os.path.join(self.edir, "7-replay.json"),
+                   json.dumps({"steps": [{"tool": "project_open", "args": {"path": f"{self.idir}/inputs/p.3mf"}}]}))
+        body, att = publish.compose({"status": "reproduced", "comment": comment}, {"verified": True},
+                                    self.edir, self.idir, "7", "20261221-1651-abcdef1",
+                                    "OrcaSlicer/OrcaSlicer", 42, ["111", "222"])
+        self.assertIn("![bug](./7-bug.png)", body)
+        self.assertNotIn("missing.png", body)
+        self.assertNotIn("secret.png", body)
+        self.assertIn("${replay_dir}/p.3mf", body)
+        self.assertNotIn(self.idir, body)
+        self.assertIn("<details>", body)
+        self.assertIn("20261221-1651-abcdef1", body)
+        self.assertIn(common.this_os(), body)
+        self.assertIn("[1](https://github.com/OrcaSlicer/OrcaSlicer/issues/42#issuecomment-111)", body)
+        self.assertIn("[2](https://github.com/OrcaSlicer/OrcaSlicer/issues/42#issuecomment-222)", body)
+        self.assertEqual(att, [os.path.join(self.edir, "7-bug.png"), os.path.join(self.edir, "7-repro.mp4")])
+
+    def test_unverified_reproduction_says_so(self):
+        body, _ = publish.compose({"status": "reproduced", "comment": "### 🤖 orcamon\n\nIt happens."},
+                                  {"verified": False, "detail": "step 2 failed"}, self.edir, self.idir, "7", None)
+        self.assertTrue(body.startswith("> Reproduced by the bot, but"))
+        self.assertIn("step 2 failed", body)
+
+
+class PublishMainTest(TempHome):
+    def setUp(self):
+        super().setUp()
+        os.environ.update(ORCAMON_ISSUE="42", ORCAMON_RUN_ID="7", ORCAMON_REQUESTS="opened,111")
+        os.makedirs(common.evidence_dir(42))
+        self.outputs()
+
+    def published(self):
+        return hist.last(hist.read(hist.path_for(42)), "published", "7")
+
+    def test_dry_run_posts_nothing(self):
+        os.environ["ORCAMON_DRY_RUN"] = "1"
+        claude_record(42, "7", status="needs_info", comment="### 🤖 orcamon\n\nNeed the 3MF.")
+        with mock.patch.object(publish.subprocess, "run") as sp, mock.patch.object(github, "request") as api:
+            self.assertEqual(publish.main([]), 0)
+            sp.assert_not_called()
+            api.assert_not_called()
+        with open(os.path.join(common.out_dir(), "comment.md")) as f:
+            self.assertIn("Need the 3MF", f.read())
+        rec = self.published()
+        self.assertTrue(rec["dry_run"])
+        self.assertEqual(rec["handled"], ["opened", "111"])  # the next dry run doesn't redo them
+        self.assertEqual(self.read_outputs()["out"], common.out_dir())
+
+    def test_no_record_posts_nothing_and_says_so_to_the_maintainer(self):
+        claude_record(42, "6")  # another run's
+        with mock.patch.object(publish, "post_comment") as post, mock.patch.object(github, "react") as react:
+            self.assertEqual(publish.main([]), 1)
+            post.assert_not_called()
+        react.assert_called_once_with("OrcaSlicer/OrcaSlicer", "111", "-1")
+        self.assertIsNone(self.published())
+
+    def test_posts_labels_reactions_and_records(self):
+        claude_record(42, "7", status="needs_info", comment="### 🤖 orcamon\n\nNeed the 3MF.")
+        issue = {"labels": [{"name": "bug"}]}
+        with mock.patch.object(publish, "post_comment", return_value="https://github.com/x#c") as post, \
+                mock.patch.object(github, "get", return_value=issue), \
+                mock.patch.object(publish, "set_labels") as labels, \
+                mock.patch.object(github, "react") as react:
+            self.assertEqual(publish.main([]), 0)
+        body_file = post.call_args[0][3]
+        self.assertEqual(os.path.dirname(body_file), common.evidence_dir(42))  # where ./ references point
+        self.assertFalse(os.path.exists(body_file))  # removed after posting: the history holds the text
+        labels.assert_called_once_with("OrcaSlicer/OrcaSlicer", 42, ["bug"], ["Need more information"], [])
+        react.assert_called_once_with("OrcaSlicer/OrcaSlicer", "111", "+1")
+        rec = self.published()
+        self.assertEqual((rec["comment_url"], rec["handled"]), ("https://github.com/x#c", ["opened", "111"]))
+        self.assertIn("Need the 3MF", rec["body"])
+
+    def test_a_credential_is_never_posted(self):
+        claude_record(42, "7", comment="### 🤖 orcamon\n\nI found ghp_" + "x" * 36)
+        with mock.patch.object(publish, "post_comment") as post, mock.patch.object(github, "react"):
+            self.assertEqual(publish.main([]), 1)
+            post.assert_not_called()
+
+    def test_refuses_when_its_own_files_changed(self):
+        claude_record(42, "7")
+        os.environ["ORCAMON_ACTION_DIGEST"] = "0" * 64
+        with mock.patch.object(publish, "post_comment") as post, self.assertRaises(SystemExit):
+            publish.main([])
+        post.assert_not_called()
+
+    def test_refuses_when_gh_changed(self):
+        gh = self.write(os.path.join(self.tmp, "gh"), "the real one")
+        os.environ.update(ORCAMON_GH=gh, ORCAMON_GH_SHA256=publish.sha256_file(gh),
+                          ORCAMON_ACTION_DIGEST=prepare.action_digest())
+        self.assertIsNone(publish.tampered())
+        self.write(gh, "planted")
+        self.assertEqual(publish.tampered(), "gh changed while Claude ran")
+
+    def test_gh_failure_falls_back_to_text_only(self):
+        body_file = self.write(os.path.join(common.evidence_dir(42), ".post.md"), "### hi\n\n![s](./7-s.png)\n")
+        failed = mock.Mock(returncode=1, stdout="", stderr="HTTP 403")
+        with mock.patch.object(publish.subprocess, "run", return_value=failed), \
+                mock.patch.object(github, "comment", return_value={"html_url": "u"}) as comment:
+            self.assertEqual(publish.post_comment("gh", "o/r", 42, body_file, ["/x/7-s.png"]), "u")
+        body = comment.call_args[0][2]
+        self.assertNotIn("7-s.png", body)
+        self.assertIn("could not be attached", body)
+
+    def test_set_labels_takes_off_only_its_own(self):
+        with mock.patch.object(github, "remove_label") as remove, mock.patch.object(github, "add_labels") as add, \
+                mock.patch.object(publish, "ensure_label"):
+            publish.set_labels("o/r", 1, ["bug", "bot verified", "Need more information"], [], ["bot verified"])
+            remove.assert_called_once_with("o/r", 1, "bot verified")
+            add.assert_called_once_with("o/r", 1, [])
+            publish.set_labels("o/r", 1, ["bug"], ["bug", "bot verified"], [])
+            add.assert_called_with("o/r", 1, ["bot verified"])
+
+
+class VerifyClassifyTest(unittest.TestCase):
+    REPLAY = {"steps": [{"tool": "a"}, {"tool": "b"}, {"tool": "c", "expect": {}}]}
+
+    def result(self, failed, kind, passed=False):
+        return {"passed": passed, "failed_step": failed,
+                "steps": [{"index": failed, "tool": "c", "reason": {"kind": kind}}]}
+
+    def test_classify(self):
+        self.assertEqual(verify.classify(self.REPLAY, self.result(2, "expect"))[0], "verified")
+        self.assertEqual(verify.classify(self.REPLAY, self.result(1, "expect"))[0], "broken")
+        self.assertEqual(verify.classify(self.REPLAY, self.result(2, "tool"))[0], "broken")
+        self.assertEqual(verify.classify(self.REPLAY, {"passed": True})[0], "passed")
+        self.assertEqual(verify.classify(self.REPLAY, None)[0], "error")
+
+    def test_json_prefix(self):
+        self.assertEqual(verify._json_prefix('{"passed": false}\ntrailing text'), {"passed": False})
+        self.assertIsNone(verify._json_prefix("no json"))

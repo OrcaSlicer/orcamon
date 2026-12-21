@@ -1,0 +1,197 @@
+# orcamon: design
+
+orcamon is a GitHub Action that OrcaSlicer's workflow calls, on self-hosted runners labelled
+`orcamon`.
+
+## The flow
+
+```
+issues: opened                    ┐                       ┌→ work, on an orcamon runner of that OS:
+issue_comment "/bot orcamon …"    ├→ gate (any orcamon   ─┤   prepare → triage (Claude) → publish
+workflow_dispatch (issue, text)   ┘   runner, seconds)    └   one run per issue at a time
+```
+
+OrcaSlicer's [workflow](caller/orcamon.yml) defines both jobs: their triggers, runners, permissions
+and the secret. Each job is one step, `uses: OrcaSlicer/orcamon@main`, and [action.yml](action.yml)
+holds the rest. The jobs are OrcaSlicer's own, so the runner group's lock stays in force: only
+`OrcaSlicer/OrcaSlicer/.github/workflows/orcamon.yml@refs/heads/main` may use the runners. A reusable
+workflow would not keep that lock, because its jobs would be defined in orcamon's file.
+
+### gate
+
+- **A new issue:** pull requests, bots' issues, locked and closed issues are skipped without a word.
+  Otherwise Haiku reads the title, labels and body ([prompts/gate.md](prompts/gate.md)). It has no
+  tools, no session and no GitHub token, and answers `{run, reason}`. When it says the issue isn't an
+  app bug, the gate posts "Orca bot: not orcamon's business", so the reporter knows the bot saw it. If
+  Haiku can't answer, the issue runs, and the triage decides.
+- **`/bot orcamon …`:** only at the start of a comment, from someone with write access or above (the
+  triage role too with `ORCAMON_ALLOW_TRIAGE`), checked through the API. The gate reacts 👀.
+- **The OS:**
+  1. one the instructions name ("on Windows"), if `ORCAMON_OSES` lists it;
+  2. else one the issue form's "Operating System" answer lists, Linux first, then Windows, then macOS;
+  3. else Linux.
+
+  Every self-hosted runner carries its OS label, so routing needs no labels of its own.
+
+### work
+
+Three steps, each with only the token it needs:
+
+| Step | Tokens | Does |
+|---|---|---|
+| `prepare` | GitHub | Restores the issue's conversation, gathers the requests, fetches the thread and its attachments, and gets the tools and the nightly. Writes Claude's config. Its outputs are the requests, the build, gh's path and digest, and the digest of the action's files |
+| `triage` | Claude | Refuses to start if a GitHub token is in its environment. Runs Claude (Opus, medium effort) on the `/orcamon` skill, with its own `CLAUDE_CONFIG_DIR`. Then ends what Claude started, replays a claimed reproduction in a fresh app (the verification), and empties the step's `GITHUB_ENV`/`GITHUB_PATH`/`GITHUB_OUTPUT` files |
+| `publish` | GitHub | Checks the action's files and gh against prepare's digests. Checks Claude's record and cleans its text, posts the comment with its files (`gh issue comment --attach`, else text only through the API), sets labels and reacts. Packs the conversation. Runs with `-I -B` and a fresh bytecode folder |
+
+After `publish`, the action uploads the conversation as the artifact `orcamon-conversation-<N>`. In a
+dry run it also uploads the comment that would have been posted.
+
+## The issue's conversation, on any runner
+
+Every run of an issue continues one Claude session. The session travels with the issue as an Actions
+artifact, so any runner can take any issue, and the issue never waits for one machine.
+
+The artifact holds `hist_<N>.jsonl` (the issue's story, one record per line), `session-id.txt`, and the
+session's files. It holds no attachments, which are downloaded again, and no screenshots, which are in
+the comments. Before upload, anything that looks like a credential is redacted, along with the value of
+every token in the environment. If any remains (say, in a binary file), nothing is uploaded and the next
+run starts a new session from the history. The artifact is kept 90 days, the maximum for a public repo;
+after that a run starts a new session.
+
+Anyone signed in to GitHub can download a public repo's artifacts. The transcript holds the issue's
+text and what the bot did on the runner, nothing more.
+
+## Several requests for one issue
+
+The work job's concurrency group is the issue, so an issue has at most one run going. GitHub keeps one
+job waiting per group: a newer request cancels the waiting one. Nothing is lost, because a run doesn't
+work from the event that started it. `prepare` gathers every request no earlier run has handled:
+
+- the issue's opening, until a run has handled it;
+- each `/bot orcamon` comment from someone allowed, up to 14 days old;
+- a run started from the Actions page.
+
+Claude gets them oldest first (`trigger` records), and the later one wins when two disagree. The comment
+links the commands it answers, without @mentions, and each gets 👍. A request counts as handled once a
+`published` record lists it. A failed run's requests stay open for the next run.
+
+Two other limits:
+- An issue gets at most 5 runs a day.
+- A brand-new issue waits until it is 2 minutes old, so the reporter's first edits land.
+
+## The machine's cache
+
+Every runner on a machine shares `ORCAMON_CACHE` ([cache.py](orcamon/cache.py)):
+
+```
+builds/<yyyymmdd-hhmm-commit>/   a nightly, unpacked; build.json, written last, marks it complete
+builds/latest-<OS>-<arch>.json   the newest nightly here (a file, as symlinks need rights on Windows)
+tools/gh-<version>/              gh, checked against its release's checksums
+skills/orcaslicer-mcp-skills-<sha>/
+downloads/<url hash>/            issue attachments, by URL
+locks/                           one lock file per thing being fetched
+try/                             `main.py try`'s run folder and conversations
+```
+
+- **Locks:** each fetch holds an OS file lock (`fcntl.flock`, `msvcrt.locking`). The OS releases it if
+  the process dies, so a killed job leaves no stale lock. The first runner downloads; the others wait,
+  then reuse.
+- **Atomic writes:** downloads go to a temporary name, are checked (size, sha256), then renamed. A
+  build is unpacked into a temporary folder, then renamed into place.
+- **Cleanup:** builds unused for 7 days are removed, but never the newest nightly. A removal takes the
+  build's lock first.
+- **Not in the cache:** each run's own files (its datadir, MCP session, Claude config, conversation)
+  live in `RUNNER_TEMP`, which the runner empties after each job.
+
+The nightly is named by the time its asset was uploaded and the commit its tag points to. The tag is
+trusted only once it's newer than the asset, since the build workflow uploads first and moves the tag
+after. When GitHub has nothing new, or can't be reached, the newest build here is used.
+
+## Per OS
+
+| | Linux | macOS | Windows |
+|---|---|---|---|
+| Nightly | AppImage, `--appimage-extract` (no FUSE) | universal dmg: `hdiutil attach`, `ditto` the app | portable zip |
+| The app shows on | a private headless screen per run (gnome-shell, KWin or Xvfb) | the logged-in desktop | the logged-in desktop |
+| Profiles for the harness | a symlink | a symlink | a junction (no rights needed) |
+
+The MCP harness (`tools/mcp/orca_mcp.py`) is fetched at the build's own commit, so it always matches
+the app. Each launch takes a free port.
+
+## Two levels of skill
+
+1. **[OrcaSlicer/orcaslicer-mcp-skills](https://github.com/OrcaSlicer/orcaslicer-mcp-skills):** how to
+   drive OrcaSlicer through its MCP, for anyone. Fetched at `main` (or `ORCAMON_MCP_SKILLS_REF`) and
+   cached by commit.
+2. **[skills/orcamon](skills/orcamon/SKILL.md):** the bot's job: read the thread, decide the scope,
+   reproduce, write the replay and the record. It comes with `references/` (outcomes, comment
+   templates, the record's schema) and [knowledge/](knowledge/INDEX.md), copied in at each run.
+
+Claude's settings ([claude/settings.json](claude/settings.json)) allow its tools in the run folder and
+deny its own history file and credentials. They also hook the guard, which refuses projects and
+presets that carry a post-processing script, before any MCP call.
+
+## Usage and limits
+
+Each run logs one public line, also kept in its `run_end` record:
+
+```
+orcamon: tokens 1.2M in (1.1M cached), 35k out; limit five_hour: allowed, 42% used, resets 2026-12-22 18:00 UTC
+```
+
+The token counts come from Claude Code's result message, and the limit from its `rate_limit_event`.
+
+## Labels
+
+| Result | Labels | Comment |
+|---|---|---|
+| Reproduced, and the bot's replay fails exactly at its last step | adds `bug`, `bot verified` | steps, screenshots, recording, replay |
+| Reproduced, not confirmed by the replay | removes `bot verified` | the same, marked unverified |
+| Needs information | adds `Need more information` | what's missing |
+| Not reproduced, can't test here | removes `bot verified` | what was tried; which OS it needs |
+| Not an app bug | none | "Orca bot: not orcamon's business" |
+
+The bot never removes `bug` or `Need more information`: they are the maintainers' labels.
+
+## Knowledge
+
+Lessons arrive in each run's record. `main.py lessons` collects them from the recent conversation
+artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill folds them into
+`knowledge/` as a pull request here. So issue text never changes what the bot knows without a review.
+
+## Security
+
+- **Claude never holds a GitHub token.** The triage step refuses to start with one. Inside Actions,
+  Claude Code also scrubs credentials from its tools' environment. Claude does hold its own token,
+  which a prompt-injected run could leak. It's a token of its own (`CLAUDE_CODE_OAUTH_TOKEN_ORCAMON`),
+  so revoking it leaves the dedup workflow alone.
+- **What publish trusts:** only prepare's step outputs, which the runner keeps out of Claude's reach,
+  and files it checks against prepare's digests (its own code, gh). Claude can't pass variables to it
+  through the step files, which are emptied after Claude ends.
+- **What remains:** a run could plant code somewhere else that `publish` runs, such as the runner's
+  Python. That would let it post or label as the bot for the minute before the job's token expires.
+  The token has no `contents` permission, so code is out of reach.
+- **The runner's account:** a misled run can reach whatever that account can. Use an account without
+  personal logins, as GitHub advises for any self-hosted runner.
+- **What posts:** links only to OrcaSlicer's GitHub, no @mentions, and nothing that looks like a
+  credential. Public logs carry status lines only: no issue text, transcripts or tokens.
+- **On the web** (`orcamon-browse`, WebFetch): the bot identifies as a bot, logs in nowhere and solves
+  no CAPTCHAs.
+- **This repo's `main`** decides what the runners do: protect it, or pin a commit in the caller.
+
+## Phases 2 and 3 (to come)
+
+- **Review** (`/bot orcamon review` on a bug-fix PR): run the linked issue's reproduction on the
+  nightly, where it should fail, and on the PR's CI build, where it should pass, and post the
+  evidence. A PR's build is untrusted code, so this runs only on a maintainer's command.
+- **Fix** (`/bot orcamon fix it` on an issue): Claude writes a patch. A later step pushes
+  `orcamon/fix-<N>` and opens a draft PR with the org's GitHub App token, since a PR opened with
+  `GITHUB_TOKEN` starts no CI. Claude only hands over a patch file.
+
+## Still to test
+
+- `gh issue comment --attach` with the workflow's `GITHUB_TOKEN`. If GitHub refuses it, the comment
+  goes up without its files, saying so.
+- Resuming a session on another machine and another OS.
+- The macOS and Windows build paths: unpacking, launching, recording.
+- Two apps on one macOS or Windows desktop.

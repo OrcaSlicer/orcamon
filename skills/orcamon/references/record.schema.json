@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Claude's record of one orcamon run (a line of hist_<N>.jsonl, appended with hist-append)",
+  "type": "object",
+  "required": [
+    "type",
+    "status",
+    "classification"
+  ],
+  "properties": {
+    "type": {
+      "const": "claude"
+    },
+    "status": {
+      "enum": [
+        "out_of_scope",
+        "cannot_test_here",
+        "needs_info",
+        "reproduced",
+        "not_reproduced",
+        "error"
+      ]
+    },
+    "classification": {
+      "enum": [
+        "bug",
+        "crash",
+        "feature",
+        "question",
+        "support",
+        "duplicate",
+        "other"
+      ]
+    },
+    "scope_reason": {
+      "type": "string",
+      "description": "One line, required for out_of_scope and cannot_test_here."
+    },
+    "area": {
+      "type": "string",
+      "description": "slicing, gcode, gui, preview, profiles, import, export, crash, …"
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "summary": {
+      "type": "string",
+      "description": "One or two sentences: what happens. Required except for out_of_scope and error."
+    },
+    "expected": {
+      "type": "string"
+    },
+    "actual": {
+      "type": "string"
+    },
+    "steps_human": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assertion": {
+      "type": "string",
+      "description": "What the replay's last expect checks, in words."
+    },
+    "missing_info": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "For needs_info: what the reporter should add."
+    },
+    "duplicate_of": {
+      "type": "integer"
+    },
+    "comment_file": {
+      "type": "string",
+      "description": "<work dir>/comment.md: hist-append puts its text into \"comment\". Required except for out_of_scope and error."
+    },
+    "comment": {
+      "type": "string",
+      "description": "The comment to post (Markdown), filled in from comment_file."
+    },
+    "replay": {
+      "type": "string",
+      "description": "\"replay.json\" when reproduced: the replay you left in the work dir."
+    },
+    "lessons": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What a future run on any issue should know: facts you observed."
+    }
+  }
+}

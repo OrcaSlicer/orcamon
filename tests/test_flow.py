@@ -1,0 +1,260 @@
+"""The gate, the requests a run takes, and the conversation that carries an issue from run to run."""
+
+import json
+import os
+import unittest
+import zipfile
+from unittest import mock
+
+from helpers import TempHome
+
+from orcamon import common, conversation, gate, github, hist, pending
+
+FORM = """### Is there an existing issue for this problem?
+
+- [x] I have searched the existing issues
+
+### OrcaSlicer Version
+
+2.3.1
+
+### Operating System (OS)
+
+Windows, macOS
+
+### OS Version
+
+Windows 11, I also tried on Linux mint
+"""
+
+
+class OsTest(unittest.TestCase):
+    def test_issue_oses(self):
+        self.assertEqual(gate.issue_oses(FORM), ["Windows", "macOS"])  # not the OS Version answer
+        self.assertEqual(gate.issue_oses("### Operating System (OS)\n\nLinux\n"), ["Linux"])
+        self.assertEqual(gate.issue_oses("no form here, on Windows"), [])
+
+    def test_requested_os(self):
+        self.assertEqual(gate.requested_os("please try it on Windows"), "Windows")
+        self.assertEqual(gate.requested_os("check again on mac"), "macOS")
+        self.assertEqual(gate.requested_os("on macOS 15"), "macOS")
+        self.assertIsNone(gate.requested_os("the new sample has been attached"))
+        self.assertIsNone(gate.requested_os("windows are fine"))
+
+    def test_choose_os(self):
+        self.assertEqual(gate.choose_os(["macOS", "Windows"], None, ["Linux", "Windows"]), "Windows")
+        self.assertEqual(gate.choose_os(["macOS"], None, ["Linux"]), "Linux")
+        self.assertEqual(gate.choose_os([], None, ["Linux", "macOS"]), "Linux")
+        self.assertEqual(gate.choose_os(["Linux", "Windows"], None, ["Linux", "Windows"]), "Linux")
+        self.assertEqual(gate.choose_os(["Linux"], "Windows", ["Linux", "Windows"]), "Windows")  # asked for
+        self.assertEqual(gate.choose_os(["Linux"], "macOS", ["Linux"]), "Linux")  # no Mac runner
+        self.assertEqual(gate.choose_os([], None, ["macOS"]), "macOS")
+
+    def test_available_oses(self):
+        with mock.patch.dict(os.environ, {"ORCAMON_OSES": "Linux, windows,macOS"}):
+            self.assertEqual(gate.available_oses(), ["Linux", "Windows", "macOS"])
+        with mock.patch.dict(os.environ, {"ORCAMON_OSES": ""}):
+            self.assertEqual(gate.available_oses(), ["Linux"])
+
+
+class GateTest(TempHome):
+    ISSUE = {"number": 7, "title": "Crash on slice", "state": "open", "locked": False, "body": FORM,
+             "user": {"login": "rep", "type": "User"}, "labels": []}
+
+    def comment_event(self, body, login="maint", role="write", user_type="User"):
+        payload = {"action": "created", "issue": self.ISSUE,
+                   "comment": {"id": 55, "body": body, "user": {"login": login, "type": user_type}}}
+        with mock.patch.object(github, "permission", return_value=role):
+            return gate.decide("issue_comment", payload, "o/r")
+
+    def test_new_issue_asks_haiku(self):
+        os.environ["ORCAMON_OSES"] = "Linux,Windows"
+        with mock.patch.object(gate, "ask_haiku", return_value=(True, "a crash")):
+            out = gate.decide("issues", {"action": "opened", "issue": self.ISSUE}, "o/r")
+        self.assertEqual((out["run"], out["os"], out["post"]), (True, "Windows", None))
+        with mock.patch.object(gate, "ask_haiku", return_value=(False, "a feature request")):
+            out = gate.decide("issues", {"action": "opened", "issue": self.ISSUE}, "o/r")
+        self.assertEqual((out["run"], out["post"]), (False, "Orca bot: not orcamon's business"))
+
+    def test_some_issues_are_skipped_without_a_word(self):
+        with mock.patch.object(gate, "ask_haiku") as haiku:
+            for issue in (dict(self.ISSUE, user={"login": "x", "type": "Bot"}), dict(self.ISSUE, locked=True),
+                          dict(self.ISSUE, state="closed"), dict(self.ISSUE, pull_request={})):
+                out = gate.decide("issues", {"action": "opened", "issue": issue}, "o/r")
+                self.assertEqual((out["run"], out["post"]), (False, None), out["reason"])
+            haiku.assert_not_called()
+
+    def test_commands(self):
+        out = self.comment_event("/bot orcamon try it on Windows", role="write")
+        self.assertEqual((out["run"], out["react"]), (True, 55))
+        self.assertEqual(out["os"], "Linux")  # Windows has no runner here
+        os.environ["ORCAMON_OSES"] = "Linux,Windows"
+        self.assertEqual(self.comment_event("/bot orcamon try it on Windows")["os"], "Windows")
+        self.assertTrue(self.comment_event("/bot orcamon", role="admin")["run"])
+        self.assertFalse(self.comment_event("/bot orcamon", role="read")["run"])
+        self.assertFalse(self.comment_event("/bot orcamon", role="triage")["run"])
+        self.assertFalse(self.comment_event("/bot orcamon", user_type="Bot")["run"])
+        self.assertFalse(self.comment_event("thanks! /bot orcamon")["run"])  # only at the start
+        os.environ["ORCAMON_ALLOW_TRIAGE"] = "1"
+        self.assertTrue(self.comment_event("/bot orcamon", role="triage")["run"])
+
+    def test_parse_answer(self):
+        self.assertEqual(gate.parse_answer(json.dumps({"structured_output": {"run": False, "reason": "question"}})),
+                         (False, "question"))
+        self.assertEqual(gate.parse_answer(json.dumps({"result": 'Sure: {"run": true, "reason": "bug"}'})),
+                         (True, "bug"))
+        self.assertIsNone(gate.parse_answer(json.dumps({"result": "I think so"})))
+        self.assertIsNone(gate.parse_answer("not json"))
+
+    def test_haiku_failing_lets_the_issue_run(self):
+        with mock.patch("orcamon.tools.claude", return_value="/nonexistent/claude"):
+            run, reason = gate.ask_haiku(self.ISSUE)
+        self.assertTrue(run)
+        self.assertIn("couldn't ask", reason)
+
+    def test_the_prompt_holds_the_issue_as_data(self):
+        text = gate.prompt(dict(self.ISSUE, labels=[{"name": "bug"}]))
+        self.assertIn("Crash on slice", text)
+        self.assertIn("bug", text)
+        self.assertNotIn("{body}", text)
+
+    def test_main_posts_and_sets_outputs(self):
+        self.outputs()
+        self.event("issues", {"action": "opened", "issue": self.ISSUE})
+        with mock.patch.object(gate, "ask_haiku", return_value=(False, "a question")), \
+                mock.patch.object(github, "comment") as comment:
+            self.assertEqual(gate.main([]), 0)
+        comment.assert_called_once_with("OrcaSlicer/OrcaSlicer", 7, "Orca bot: not orcamon's business")
+        self.assertEqual(self.read_outputs()["run"], "false")
+
+
+class PendingTest(TempHome):
+    ISSUE = {"number": 7, "created_at": "2026-12-20T10:00:00Z", "user": {"login": "rep"}}
+
+    def comment(self, cid, body, login="maint", when="2026-12-20T11:00:00Z", user_type="User"):
+        return {"id": cid, "body": body, "created_at": when, "user": {"login": login, "type": user_type}}
+
+    def gather(self, records, comments, event="issue_comment", payload=None):
+        roles = {"maint": "write", "reader": "read"}
+        with mock.patch.object(github, "permission", side_effect=lambda repo, login: roles.get(login, "none")), \
+                mock.patch.object(common, "utcnow", return_value=common.parse_iso("2026-12-21T00:00:00Z")):
+            return pending.gather(records, self.ISSUE, comments, "o/r", event, payload or {}, "9")
+
+    def test_waiting_requests_merge(self):
+        comments = [self.comment(101, "/bot orcamon on Windows", when="2026-12-20T12:00:00Z"),
+                    self.comment(100, "/bot orcamon the new sample has been attached"),
+                    self.comment(102, "/bot orcamon", login="reader"),
+                    self.comment(103, "/bot orcamon", login="orcamon[bot]", user_type="Bot"),
+                    self.comment(104, "/bot orcamon", when="2026-11-01T00:00:00Z"),  # too old
+                    self.comment(105, "plain comment")]
+        got = self.gather([], comments)
+        self.assertEqual([r["id"] for r in got], ["opened", "100", "101"])  # oldest first
+        self.assertEqual(got[1]["instructions"], "the new sample has been attached")
+        handled = [{"type": "published", "handled": ["opened", "100"]}]
+        self.assertEqual([r["id"] for r in self.gather(handled, comments)], ["101"])
+        handled.append({"type": "published", "handled": ["101"]})
+        self.assertEqual(self.gather(handled, comments), [])
+
+    def test_a_bare_command_reruns_the_issue(self):
+        got = self.gather([{"type": "published", "handled": ["opened"]}], [self.comment(100, "/bot orcamon")])
+        self.assertEqual(got[0]["instructions"], "(none: run the issue again)")
+
+    def test_dispatch(self):
+        got = self.gather([{"type": "published", "handled": ["opened"]}], [], "workflow_dispatch",
+                          {"inputs": {"issue": "7", "instructions": "bisect it"}, "sender": {"login": "maint"}})
+        self.assertEqual([(r["id"], r["instructions"]) for r in got], [("dispatch-9", "bisect it")])
+
+    def test_runs_today(self):
+        recs = [{"type": "run_start", "ts": "2026-12-21T01:00:00Z"}, {"type": "run_start", "ts": "2026-12-20T01:00:00Z"}]
+        self.assertEqual(pending.runs_today(recs, "2026-12-21"), 1)
+
+
+class ConversationTest(TempHome):
+    SID = "aaaaaaaa-0000-4000-8000-000000000000"
+
+    def setUp(self):
+        super().setUp()
+        self.idir = common.issue_dir(7)
+        os.makedirs(self.idir)
+
+    def make_session(self, text='{"m": "hello"}\n'):
+        hist.append(hist.path_for(7), {"type": "run_start"}, "1")
+        conversation.write_session_id(self.idir, self.SID)
+        folder = os.path.join(conversation.projects_dir(), conversation.project_key(os.path.realpath(self.idir)))
+        self.write(os.path.join(folder, f"{self.SID}.jsonl"), text)
+        self.write(os.path.join(folder, self.SID, "tool-results", "r.txt"), "a tool result")
+        return folder
+
+    def test_pack_then_restore_elsewhere(self):
+        os.environ["ORCAMON_CONVERSATIONS"] = os.path.join(self.tmp, "store")
+        self.make_session()
+        out = conversation.pack(7, self.idir)
+        self.assertEqual(sorted(os.listdir(out)), ["hist_7.jsonl", "session", "session-id.txt"])
+        os.environ["ORCAMON_HOME"] = os.path.join(self.tmp, "another-runner")  # a new run, a new folder
+        idir = common.issue_dir(7)
+        self.assertTrue(conversation.restore("o/r", 7, idir).startswith("from "))
+        self.assertEqual(conversation.read_session_id(idir), self.SID)
+        with open(conversation.session_file(idir, self.SID)) as f:
+            self.assertIn("hello", f.read())
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(conversation.session_file(idir, self.SID)),
+                                                    self.SID, "tool-results", "r.txt")))
+        self.assertEqual(conversation.records(idir, 7)[0]["type"], "run_start")
+
+    def test_credentials_are_redacted(self):
+        os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = "oauth-value-without-prefix"
+        self.make_session('{"m": "sk-ant-oat01-SECRETSECRETSECRET and oauth-value-without-prefix"}\n')
+        out = conversation.pack(7, self.idir)
+        with open(os.path.join(out, "session", f"{self.SID}.jsonl")) as f:
+            text = f.read()
+        self.assertNotIn("SECRET", text)
+        self.assertNotIn("oauth-value-without-prefix", text)
+        self.assertEqual(json.loads(text)["m"], "[redacted] and [redacted]")  # still JSON
+
+    def test_a_credential_that_cannot_be_redacted_keeps_nothing(self):
+        folder = self.make_session()
+        with open(os.path.join(folder, self.SID, "blob.bin"), "wb") as f:
+            f.write(b"\xff\xfe ghp_" + b"a" * 36 + b" \xff")
+        self.assertIsNone(conversation.pack(7, self.idir))
+        self.assertFalse(os.path.exists(common.conversation_dir()))
+
+    def test_a_huge_session_is_dropped_but_the_history_kept(self):
+        self.make_session("x" * (2 << 20))
+        out = conversation.pack(7, self.idir, max_mb=1)
+        self.assertEqual(os.listdir(out), ["hist_7.jsonl"])
+
+    def test_restore_from_an_artifact(self):
+        src = os.path.join(self.tmp, "c.zip")
+        with zipfile.ZipFile(src, "w") as z:
+            z.writestr("hist_7.jsonl", '{"type": "run_start", "run": "1"}\n')
+            z.writestr("session-id.txt", self.SID + "\n")
+            z.writestr(f"session/{self.SID}.jsonl", "{}\n")
+        art = {"id": 9, "created_at": "2026-12-20T00:00:00Z"}
+        with mock.patch.object(github, "latest_artifact", return_value=art), \
+                mock.patch.object(github, "download_artifact", side_effect=lambda r, i, dest: os.replace(src, dest)):
+            self.assertEqual(conversation.restore("o/r", 7, self.idir), "artifact 9 of 2026-12-20T00:00:00Z")
+        self.assertIsNotNone(conversation.session_file(self.idir, self.SID))
+
+    def test_an_artifact_with_unsafe_paths_is_ignored(self):
+        src = os.path.join(self.tmp, "c.zip")
+        with zipfile.ZipFile(src, "w") as z:
+            z.writestr("../../escape.txt", "x")
+        with mock.patch.object(github, "latest_artifact", return_value={"id": 9}), \
+                mock.patch.object(github, "download_artifact", side_effect=lambda r, i, dest: os.replace(src, dest)):
+            self.assertIn("could not be read", conversation.restore("o/r", 7, self.idir))
+        self.assertFalse(os.path.exists(os.path.join(self.home, "escape.txt")))
+
+
+class IssueNumberTest(TempHome):
+    def test_every_way_a_run_starts(self):
+        self.event("issues", {"issue": {"number": 7}})
+        self.assertEqual(common.issue_number(), 7)
+        self.event("issue_comment", {"issue": {"number": 8}, "comment": {"id": 1}})
+        self.assertEqual(common.issue_number(), 8)
+        self.event("workflow_dispatch", {"inputs": {"issue": " 18474 "}})
+        self.assertEqual(common.issue_number(), 18474)
+        os.environ["ORCAMON_ISSUE"] = "9"
+        self.assertEqual(common.issue_number(), 9)
+        del os.environ["ORCAMON_ISSUE"]
+        self.event("workflow_dispatch", {"inputs": {"issue": "#12"}})
+        with self.assertRaises(SystemExit):
+            common.issue_number()

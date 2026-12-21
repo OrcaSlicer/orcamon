@@ -1,0 +1,94 @@
+import io
+import json
+import os
+import unittest
+
+from helpers import TempHome
+
+from orcamon import common, hist
+
+
+class HistTest(TempHome):
+    def path(self, n=123):
+        return hist.path_for(n)
+
+    def test_append_adds_ts_and_run_and_reads_back(self):
+        rec = hist.append(self.path(), {"type": "claude", "summary": "x"}, run="77")
+        self.assertEqual(rec["run"], "77")
+        self.assertIn("ts", rec)
+        self.assertEqual(hist.read(self.path()), [rec])
+        self.assertEqual(hist.last(hist.read(self.path()), "claude", "77")["summary"], "x")
+        self.assertIsNone(hist.last(hist.read(self.path()), "claude", "78"))
+
+    def test_broken_lines_are_skipped(self):
+        hist.append(self.path(), {"type": "run_start"}, run="1")
+        with open(self.path(), "a") as f:
+            f.write("{not json\n[1,2]\n")
+        hist.append(self.path(), {"type": "run_end"}, run="1")
+        self.assertEqual([r["type"] for r in hist.read(self.path())], ["run_start", "run_end"])
+
+    def test_rejects_non_objects_and_huge_records(self):
+        with self.assertRaises(ValueError):
+            hist.append(self.path(), ["claude"])
+        with self.assertRaises(ValueError):
+            hist.append(self.path(), {"summary": "no type"})
+        with self.assertRaises(ValueError):
+            hist.append(self.path(), {"type": "claude", "summary": "x" * (hist.MAX_LINE + 1)})
+
+    def test_cli_only_writes_issue_hist_files(self):
+        os.makedirs(os.path.dirname(self.path()))
+        self.assertEqual(hist.cli_append([self.path(), '{"type":"claude","summary":"ok"}']), 0)
+        self.assertEqual(hist.cli_append([os.path.join(self.tmp, "elsewhere.jsonl"), '{"type":"claude"}']), 1)
+        wrong = os.path.join(common.issue_dir(123), "hist_124.jsonl")
+        self.assertEqual(hist.cli_append([wrong, '{"type":"claude"}']), 1)
+        self.assertEqual(hist.cli_append([self.path(), '{"type":"run_end"}']), 1)  # reserved
+        self.assertEqual(hist.cli_append([self.path(), "not json"]), 1)
+        for t in ("trigger", "fetch", "guard", "verify", "published"):
+            self.assertEqual(hist.cli_append([self.path(), json.dumps({"type": t})]), 1, t)
+        self.assertEqual([r["type"] for r in hist.read(self.path())], ["claude"])
+
+    def test_cli_reads_stdin_and_inlines_the_comment_file(self):
+        work = os.path.join(common.issue_dir(123), ".work", "7")
+        os.makedirs(work)
+        with open(os.path.join(work, "comment.md"), "w", encoding="utf-8") as f:
+            f.write("### 🤖 orcamon\n\nA \"quoted\" comment.\n")
+        record = json.dumps({"type": "claude", "status": "needs_info", "comment_file": ".work/7/comment.md"})
+        self.assertEqual(hist.cli_append([self.path()], io.StringIO(record)), 0)
+        rec = hist.read(self.path())[-1]
+        self.assertEqual(rec["comment"], "### 🤖 orcamon\n\nA \"quoted\" comment.\n")
+        self.assertNotIn("comment_file", rec)
+        outside = self.write(os.path.join(self.tmp, "secret.txt"), "not the issue's")
+        self.assertEqual(hist.cli_append([self.path(), json.dumps({"type": "claude", "comment_file": outside})]), 1)
+        self.assertEqual(len(hist.read(self.path())), 1)
+
+    def test_cli_refuses_a_symlink_out_of_the_data_folder(self):
+        os.makedirs(os.path.dirname(self.path()))
+        target = os.path.join(self.tmp, "victim.txt")
+        open(target, "w").close()
+        os.symlink(target, self.path())
+        self.assertEqual(hist.cli_append([self.path(), '{"type":"claude"}']), 1)
+        self.assertEqual(os.path.getsize(target), 0)
+
+
+class StopHookTest(TempHome):
+    def hook(self, payload):
+        return hist.stop_hook(io.StringIO(json.dumps(payload)))
+
+    def test_outside_a_run_it_never_blocks(self):
+        self.assertEqual(self.hook({}), 0)
+
+    def test_blocks_until_this_runs_record_exists(self):
+        os.environ.update(ORCAMON_ISSUE="5", ORCAMON_RUN_ID="9")
+        self.assertEqual(self.hook({"stop_hook_active": False}), 2)
+        hist.append(hist.path_for(5), {"type": "claude"}, run="8")  # another run's record
+        self.assertEqual(self.hook({}), 2)
+        hist.append(hist.path_for(5), {"type": "claude"}, run="9")
+        self.assertEqual(self.hook({}), 0)
+
+    def test_second_stop_is_allowed(self):
+        os.environ.update(ORCAMON_ISSUE="5", ORCAMON_RUN_ID="9")
+        self.assertEqual(self.hook({"stop_hook_active": True}), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

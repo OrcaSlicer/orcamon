@@ -1,0 +1,23 @@
+# orcamon
+
+OrcaSlicer's issue bot. When an issue is opened, it tries to reproduce the bug on the latest nightly
+build and comments with what it found: the steps it took, screenshots, a recording, and a replay
+anyone can run. A bug it reproduces gets the labels `bug` and `bot verified`. An issue that isn't an
+app bug (a feature request, a question) gets "Orca bot: not orcamon's business".
+
+## Commands
+
+Comment on an issue, starting the comment with `/bot orcamon`:
+
+| Command | What the bot does |
+|---|---|
+| `/bot orcamon` | Runs the issue again |
+| `/bot orcamon <instructions>` | Runs it again, following your instructions |
+| `/bot orcamon the new sample has been attached` | Picks up new files and comments, and tries again with them |
+| `/bot orcamon try it on Windows` | Runs it on Windows (or `on macOS`, `on Linux`), when there's a runner for that OS |
+| `/bot orcamon start over` | Forgets its earlier runs on this issue and starts fresh |
+| `/bot orcamon lesson: <what to remember>` | Notes a lesson for future runs, which a maintainer reviews before the bot learns it |
+
+People with write access to the repository can use these commands. The bot reacts 👀 when it sees
+a command and 👍 when it has answered it. Commands sent while it's busy are answered together in its
+next comment.

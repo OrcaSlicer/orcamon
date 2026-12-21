@@ -1,0 +1,127 @@
+name: orcamon
+description: >-
+  OrcaSlicer's issue bot. `job: gate` decides whether an issue gets a run and on which OS; `job: work`
+  reproduces it on the newest nightly and posts the result. See DESIGN.md.
+inputs:
+  job:
+    description: gate or work
+    required: true
+  claude-token:
+    description: A Claude subscription token, from `claude setup-token`
+    required: true
+  github-token:
+    description: The job's token
+    default: ${{ github.token }}
+  dry-run:
+    description: "true: post nothing; the comment is kept as an artifact to read"
+    default: "false"
+  oses:
+    description: The OSes that have orcamon runners, comma-separated (Linux, macOS, Windows)
+    default: Linux
+  allow-triage:
+    description: "true: people with the triage role may use /bot orcamon too (default: write access and above)"
+    default: "false"
+  model:
+    description: The model of the work job (empty for orcamon's default)
+    default: ""
+  effort:
+    description: Its effort level (empty for orcamon's default)
+    default: ""
+  python-version:
+    description: The Python to set up, or "system" to use the runner's own python3
+    default: "3.12"
+outputs:
+  run:
+    description: Whether the work job should run (gate)
+    value: ${{ steps.gate.outputs.run }}
+  os:
+    description: The OS it should run on (gate)
+    value: ${{ steps.gate.outputs.os }}
+runs:
+  using: composite
+  steps:
+    - if: inputs.python-version != 'system'
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Gate
+      id: gate
+      if: inputs.job == 'gate'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-token }}
+        ORCAMON_DRY_RUN: ${{ inputs.dry-run }}
+        ORCAMON_OSES: ${{ inputs.oses }}
+        ORCAMON_ALLOW_TRIAGE: ${{ inputs.allow-triage }}
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then py=python; else py=$(command -v python3 || command -v python); fi
+        "$py" -I -B -X utf8 "$GITHUB_ACTION_PATH/main.py" gate
+
+    - name: Prepare
+      id: prepare
+      if: inputs.job == 'work'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        ORCAMON_HOME: ${{ runner.temp }}/om
+        ORCAMON_DRY_RUN: ${{ inputs.dry-run }}
+        ORCAMON_ALLOW_TRIAGE: ${{ inputs.allow-triage }}
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then py=python; else py=$(command -v python3 || command -v python); fi
+        "$py" -I -B -X utf8 "$GITHUB_ACTION_PATH/main.py" prepare
+
+    # No GitHub token in this step: Claude reads untrusted issue text.
+    - name: Triage
+      if: inputs.job == 'work' && steps.prepare.outputs.skip == 'false'
+      shell: bash
+      env:
+        CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-token }}
+        ORCAMON_HOME: ${{ runner.temp }}/om
+        ORCAMON_ISSUE: ${{ steps.prepare.outputs.issue }}
+        ORCAMON_BUILD: ${{ steps.prepare.outputs.build }}
+        ORCAMON_CLAUDE_BIN: ${{ steps.prepare.outputs.claude }}
+        ORCAMON_MODEL: ${{ inputs.model }}
+        ORCAMON_EFFORT: ${{ inputs.effort }}
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then py=python; else py=$(command -v python3 || command -v python); fi
+        "$py" -I -B -X utf8 "$GITHUB_ACTION_PATH/main.py" triage
+
+    # Everything it trusts comes from prepare's outputs, which the runner fills in: Claude can't change
+    # them. Bytecode comes from a new empty folder, so none Claude may have planted is used.
+    - name: Publish
+      id: publish
+      if: always() && inputs.job == 'work' && steps.prepare.outputs.skip == 'false'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        ORCAMON_HOME: ${{ runner.temp }}/om
+        ORCAMON_ISSUE: ${{ steps.prepare.outputs.issue }}
+        ORCAMON_DRY_RUN: ${{ inputs.dry-run }}
+        ORCAMON_BUILD: ${{ steps.prepare.outputs.build }}
+        ORCAMON_REQUESTS: ${{ steps.prepare.outputs.requests }}
+        ORCAMON_GH: ${{ steps.prepare.outputs.gh }}
+        ORCAMON_GH_SHA256: ${{ steps.prepare.outputs.gh_sha256 }}
+        ORCAMON_ACTION_DIGEST: ${{ steps.prepare.outputs.digest }}
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then py=python; else py=$(command -v python3 || command -v python); fi
+        "$py" -I -B -X utf8 -X pycache_prefix="$(mktemp -d)" "$GITHUB_ACTION_PATH/main.py" publish
+
+    - name: Keep the conversation for the next run
+      if: always() && inputs.job == 'work' && steps.publish.outputs.conversation != ''
+      uses: actions/upload-artifact@v7
+      with:
+        name: orcamon-conversation-${{ steps.prepare.outputs.issue }}
+        path: ${{ steps.publish.outputs.conversation }}
+        retention-days: 90
+        if-no-files-found: ignore
+
+    - name: Keep the dry run's comment
+      if: always() && inputs.job == 'work' && steps.publish.outputs.out != ''
+      uses: actions/upload-artifact@v7
+      with:
+        name: orcamon-dry-run-${{ steps.prepare.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ steps.publish.outputs.out }}
+        retention-days: 30
+        if-no-files-found: ignore

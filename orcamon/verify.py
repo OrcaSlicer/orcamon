@@ -1,0 +1,91 @@
+"""Verify and film: run Claude's replay.json in a fresh OrcaSlicer, independently of Claude.
+
+The replay ends with an expect that asserts the correct behaviour, so on a build with the bug it must
+fail exactly there, with an expect reason. That, and only that, is "verified". The run is recorded
+(H.264 MP4, captions on) for the report.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+from . import app, common, guard
+
+
+def classify(replay, result):
+    """(outcome, detail): verified, passed (the bug didn't show), broken (failed elsewhere) or error."""
+    if not isinstance(result, dict):
+        return "error", "the replay produced no result"
+    if result.get("passed"):
+        return "passed", "every step passed: the bug did not show"
+    steps = replay.get("steps") or []
+    last = len(steps) - 1
+    failed = result.get("failed_step")
+    step = next((s for s in result.get("steps") or [] if s.get("index") == failed), {})
+    kind = (step.get("reason") or {}).get("kind")
+    if failed == last and kind == "expect":
+        return "verified", f"the final assertion failed as expected (step {failed}, {step.get('tool')})"
+    return "broken", f"step {failed} ({step.get('tool')}) failed with reason {kind!r}, not the final assertion"
+
+
+def _harness(build, args, env, timeout):
+    p = subprocess.run([sys.executable, "-I", "-X", "utf8", build.harness] + args, env=env, capture_output=True,
+                       text=True, timeout=timeout)
+    return p.returncode, p.stdout, p.stderr
+
+
+def _json_prefix(text):
+    """The JSON object a harness command prints first (call may print text blocks after it)."""
+    try:
+        return json.JSONDecoder().raw_decode(text.strip())[0]
+    except ValueError:
+        return None
+
+
+def run(rdir, build, mark):
+    """Verify the replay in rdir/replay.json with build (a builds.Build); returns the outcome for the
+    history. The recording (repro.mp4) and the final screenshot (verify-final.png) are left in rdir."""
+    replay_path = os.path.join(rdir, "replay.json")
+    out = {"ran": False, "build": build.name, "verified": False}
+    replay = common.read_json(replay_path)
+    if not isinstance(replay, dict):
+        out.update(outcome="error", detail="no readable replay.json")
+        return out
+    reason = guard.check_replay(replay, rdir)
+    if reason:  # Claude wrote this replay after reading untrusted text: never run what the guard refuses
+        out.update(outcome="refused", detail=f"the guard refused the replay ({reason})")
+        return out
+    orca = os.path.join(rdir, "orca")
+    datadir = os.path.join(orca, "verify-datadir")
+    shutil.rmtree(datadir, ignore_errors=True)
+    os.makedirs(datadir)
+    env = dict(app.app_env(os.path.join(orca, "verify-session.json")), ORCAMON_MARK=mark)
+    video = os.path.join(rdir, "repro.mp4")
+    try:
+        rc, _, err = _harness(build, app.launch_args(build, datadir, app.free_port()), env, 300)
+        if rc != 0:
+            out.update(outcome="error", detail=f"launch failed: {err.strip()[-300:]}")
+            return out
+        out["ran"] = True
+        rec = {"target": "main", "captions": True, "fps": 10, "max_dim": 1600, "max_seconds": 900,
+               "encode": True, "codec": "h264", "save_path": os.path.join(rdir, "repro.mkv"), "overwrite": True}
+        _harness(build, ["call", "recording_start", json.dumps(rec)], env, 60)
+        rc, stdout, _ = _harness(build, ["run-replay", replay_path, "--out", os.path.join(rdir, "verify")], env, 1200)
+        result = _json_prefix(stdout)
+        _harness(build, ["call", "recording_stop", '{"silent": true}', "--wait"], env, 600)
+        _harness(build, ["screenshot", os.path.join(rdir, "verify-final.png"), "--target", "main"], env, 60)
+        outcome, detail = classify(replay, result)
+        out.update(outcome=outcome, detail=detail, verified=outcome == "verified",
+                   failed_step=(result or {}).get("failed_step"), steps=len(replay.get("steps") or []))
+    except subprocess.TimeoutExpired as e:
+        out.update(outcome="error", detail=f"timed out: {' '.join(map(str, e.cmd[3:5]))}")
+    finally:
+        try:
+            _harness(build, ["stop"], env, 90)
+        except subprocess.TimeoutExpired:
+            pass
+        out["video"] = "repro.mp4" if os.path.isfile(video) else None
+        out["screenshot"] = "verify-final.png" if os.path.isfile(os.path.join(rdir, "verify-final.png")) else None
+    return out
