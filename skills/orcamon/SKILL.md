@@ -126,10 +126,11 @@ orcamon-app stop
 On Linux the app runs on a private headless screen. On macOS and Windows it opens on the runner's
 desktop: work only with its own window, through the tools.
 
-**Test with the reporter's printer, filament and process.** The app ships every vendor's profiles, but
-a datadir starts with one default printer: install what the report names, as a person does in the
-Printer Selection and System Filaments dialogs, then select it. Never settle for a generic printer
-because the vendor's "isn't loaded"; `printer_list_models` lists every model the build ships.
+**Test with the reporter's printer, filament and process**, the ones the report names or its
+screenshots show. The app ships every vendor's profiles, but a datadir starts with one default printer:
+install the reporter's, as a person does in the Printer Selection and System Filaments dialogs, then
+select it. Never settle for a generic printer because the vendor's "isn't loaded": `printer_list_models`
+lists every model the build ships.
 
 1. `printer_list_models {"query":"X-Plus 4"}` gives the model's `vendor`, `model` and `nozzles`.
 2. `printer_install {"models":[{"vendor":"Qidi","model":"Qidi X-Plus 4","nozzles":["0.4"]}]}` installs it
@@ -141,12 +142,18 @@ because the vendor's "isn't loaded"; `printer_list_models` lists every model the
    name installs a general version this printer can't select), then `preset_select {"type":"filament",
    "name":"QIDI PETG Rapido @Qidi X-Plus 4 0.4 nozzle"}`.
 4. Another process than the printer's default: `preset_select {"type":"process","name":"…"}`.
-5. A reporter's 3MF: first read its `Metadata/project_settings.config` (JSON, in the zip) for
-   `printer_model`, `printer_variant` (the nozzle), `print_settings_id` and `filament_settings_id`;
-   install that printer and those filaments, then `project_open {"path":"…","discard_changes":true}`.
-   Opened without them installed, the app asks to confirm a "Customized Preset" and loads the
-   project's presets as copies named `… (name.3mf)`, not the vendor's. A name that is no system
-   preset is the reporter's own; the 3MF carries its settings.
+5. A 3MF from the report: open it as it is, `project_open {"path":"…","discard_changes":true}`. It
+   carries its own printer, filament and process, so it opens whether or not they are installed; when
+   they aren't, the app asks to confirm a "Customized Preset" (`dialog_answer {"button":"OK"}`) and
+   names them `… (name.3mf)`. The 3MF's are in its `Metadata/project_settings.config` (JSON):
+   `printer_model`, `printer_variant` (the nozzle), `print_settings_id`, `filament_settings_id`.
+   When the reporter prints it on another printer, as with a project downloaded for someone else's
+   printer, do what they did: install their printer, then switch to it, `preset_select
+   {"type":"printer","name":"Creality K1C 0.4 nozzle","preset_changes":"transfer"}`. The project's
+   settings move to the new printer only as unsaved changes, which they are when the 3MF's own printer
+   is installed too; when it isn't, the new printer's defaults replace them. The reply lists what moved
+   (`modified`) and what didn't (`discarded`). Either way, check the settings the report names with
+   `settings_get`, and set those that differ.
 
 These calls go into the replay, so the bot's check in a fresh app installs the same.
 
