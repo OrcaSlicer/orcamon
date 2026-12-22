@@ -35,11 +35,11 @@ You cannot post to GitHub: the bot posts your comment after you end, by the rule
 `references/outcomes.md`.
 
 **Looking things up on GitHub** (issues, pull requests, their comments and timelines, commits,
-releases): use `gh`, such as `gh issue view <n> -R OrcaSlicer/OrcaSlicer --comments`, `gh pr view <n> -R
-OrcaSlicer/OrcaSlicer` or `gh api repos/OrcaSlicer/OrcaSlicer/issues/<n>/timeline`. gh holds the bot's token for the run, which can
-only read. Don't use `curl` on `api.github.com`. If gh says it isn't logged in or is refused, do without
-that lookup and say in the comment what you couldn't check; never use another GitHub login or token,
-and never set `GH_TOKEN` or `GH_CONFIG_DIR` yourself.
+releases): use `gh`, such as `gh issue view <n> -R OrcaSlicer/OrcaSlicer --comments`,
+`gh pr view <n> -R OrcaSlicer/OrcaSlicer` or `gh api repos/OrcaSlicer/OrcaSlicer/issues/<n>/timeline`.
+gh holds the bot's token for the run, which can only read. Don't use `curl` on `api.github.com`. If gh
+says it isn't logged in or is refused, do without that lookup and say in the comment what you couldn't
+check; never use another GitHub login or token, and never set `GH_TOKEN` or `GH_CONFIG_DIR` yourself.
 
 Follow the steps in order. Steps 3 and 4 may end the run early; step 7 always runs.
 
@@ -73,12 +73,13 @@ Follow the steps in order. Steps 3 and 4 may end the run early; step 7 always ru
   `gh api repos/OrcaSlicer/OrcaSlicer/issues/<n>/comments`.
   To use a file attached there, `orcamon-fetch --url <link>` downloads it into `inputs/` the way the
   reporter's files are (post-processing scripts removed); it prints the path to load.
-- **Links to other sites** are listed at the end of `issue.md` but not downloaded. Try one that points
-  to the model or project (a direct link, Thingiverse, a forum post), into a subfolder of your work
-  dir: `curl` or WebFetch for a file or a plain page; `orcamon-browse <url>` for a page that builds
-  itself with JavaScript (it prints the page's text and links; `--screenshot FILE` shows it to you).
-  WebSearch finds what a link doesn't give you: the same model elsewhere, what a setting does, other
-  reports of the bug. A 3MF from another site that the guard refuses can't be used.
+- **Links to other sites** are listed at the end of `issue.md` but not downloaded. Once step 3 has
+  kept the issue, try one that points to the model or project (a direct link, Thingiverse, a forum
+  post), into a subfolder of your work dir: `curl` or WebFetch for a file or a plain page;
+  `orcamon-browse <url>` for a page that builds itself with JavaScript (it prints the page's text and
+  links; `--screenshot FILE` shows it to you). WebSearch finds what a link doesn't give you: the same
+  model elsewhere, what a setting does, other reports of the bug. A 3MF from another site that the
+  guard refuses can't be used.
 - **On the web you are a bot, and say so.** No logins or accounts, no CAPTCHAs or bot checks, no faked
   user agent or other tricks to look like a person. MakerWorld and Printables show bots a Cloudflare
   check (`orcamon-browse` exits with 3 on one): when a site blocks you or wants a login, say you tried
@@ -86,7 +87,10 @@ Follow the steps in order. Steps 3 and 4 may end the run early; step 7 always ru
 
 ## 3. Scope
 
-Decide whether this is a bug in the OrcaSlicer app, using `references/scope.md`. When unsure, continue.
+Decide whether this is a bug in the OrcaSlicer app, using `references/scope.md`, from what you have
+read, before you launch the app, open links or build anything: an out-of-scope verdict posts a fixed
+line, so no work done for it reaches anyone. Check the version and the window in the reporter's
+screenshots: a report about another program is out of scope. When unsure, continue.
 
 If it is not: record `"status": "out_of_scope"` with a one-line `scope_reason` (step 7). Don't launch
 OrcaSlicer. (The bot posts exactly "Orca bot: not orcamon's business".)
@@ -97,9 +101,18 @@ Pull out the recipe: version and OS, printer/filament/process presets, the attac
 expected and actual. Choose the **observable** that shows the bug: a crash, G-code content, a setting's
 value, a GUI state, a picture. Read `knowledge/limits.md` and any recipe that fits.
 
-- Can't be tested on this machine (it needs another OS than this run's, a physical printer or a printer
-  connection): `"status": "cannot_test_here"`, then step 7. Say which OS it needs: a maintainer can
-  rerun it there with `/bot orcamon on Windows` (or macOS, Linux).
+- Can't be tested on this machine: `"status": "cannot_test_here"`, then step 7, only when the report
+  or the evidence ties the bug to another OS than this run's (the reporter says so, or it involves
+  something that OS alone has), or to a physical printer or a printer connection. Not on a guess: if
+  it can run here, try it, and if it doesn't show, it is `not_reproduced`, with the suggestion to rerun
+  on the reporter's OS. Say which OS it needs: a maintainer can rerun it there with
+  `/bot orcamon on Windows` (or macOS, Linux). When you can't test it but the next useful step is an
+  answer from the reporter (what their printer's page shows, which service runs on it), it is
+  `needs_info` with those questions: keep `cannot_test_here` for issues only a maintainer with that OS
+  or that hardware can move.
+- **The reporter's own project comes first.** When the issue has one, open it and test with it, even
+  if a stand-in or a related issue's file already shows the bug: the reporter's file is what the
+  verdict is about.
 - **Missing files are not a reason to stop yet.** When the reporter's project or model isn't attached,
   first try what fits, in this order, within the step 5 budget:
   1. a file or exact steps from a related issue (step 2);
@@ -110,9 +123,13 @@ value, a GUI state, a picture. Read `knowledge/limits.md` and any recipe that fi
      STL you write with `"$ORCAMON_PYTHON"` make an overhang, a bridge or a gap; a cube or a cylinder
      is often enough.
 
-  A stand-in that shows the bug is `reproduced` (say in the comment that it was a stand-in). One that
-  doesn't show it proves little: the reporter's file is still needed, so the status is `needs_info`,
-  with what you tried in the comment ("Tried a stand-in model with …; it didn't show"). Keep
+  A stand-in has a known right answer: a cube sliced at 0.2 mm has only 0.20 mm layers. Before you
+  conclude, compare what the app shows with what the stand-in must give; any mismatch is an
+  observable of its own, often the bug. When the report's screenshots show custom G-code (a pause, a
+  filament change) or a printer whose start G-code moves Z, try that too. A stand-in that shows the
+  bug is `reproduced` (say in the comment that it was a stand-in). One that doesn't show it proves
+  little: the reporter's file is still needed, so the status is `needs_info`, with what you tried in
+  the comment ("Tried a stand-in model with …; it didn't show"). Keep
   `not_reproduced` for when you had what the report describes (its file, or steps that need none) and
   the bug didn't happen.
 - `"status": "needs_info"` with `missing_info` only when the bug depends on something only the reporter
@@ -197,30 +214,61 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
    tries, delete `replay.json` and say why in your record's `summary`. The screenshots and your account
    of what you saw are the evidence.
 3. Screenshots of the bug state into the work dir (`window_screenshot` with `save_path`), named so a
-   reader knows what they show, for example `preview-layer-42.png`.
+   reader knows what they show, for example `preview-layer-42.png`. **Nothing of the machine in them:**
+   OrcaSlicer's notifications ("Exported successfully", "Slicing finished") show full paths, with the
+   runner's folders and user name, and the bot checks only your text, not your pictures. Before each
+   screenshot for the comment, look at `app_state`'s `notifications`: wait about 10 s for an info one
+   to fade, or close it with the `Close` button `widget_list` lists in its window. Then look at the
+   picture before you use it; retake any that shows a path, a user name or another window.
 
-The bot then runs the replay once more in a fresh app and records it. It posts the replay and the
+The bot then runs the replay once more in a fresh app and records it. That check is the bot's, not
+yours: don't read orcamon's code or rerun its check. If an earlier run's check disagreed with you,
+check your new replay with `run-replay` as above and say what you found. It posts the replay and the
 recording only if the replay fails exactly at that last step; a reproduced issue is labelled `bug` and
 `bot_verified` either way. The pictures your comment shows are attached to it. With a posted replay,
 the models, projects and presets it loads from the issue's folder go along in a zip, so a stand-in
 model you made is fine (up to 20 MB in all; the reporter's own files are the first left out, since
-they are on the issue already). Put bulky or throwaway files (exports, G-code, unpacked copies) in a
-subfolder of your work dir.
+they are on the issue already). Keep the files you make in your work dir, never in `inputs/`, which
+holds the reporter's. Put bulky or throwaway files (exports, G-code, unpacked copies) in a subfolder
+of your work dir.
 
 ## 7. Report and record (always)
 
+**Choose the status by what happened, not by what you think of it:**
+
+- `reproduced`: the behaviour the report describes happened. Also when you suspect it is intended or
+  is the settings doing what they say: say in the comment that it may be by design, and why, and let
+  the maintainers judge. Never write "could not reproduce" over a body that says it happened.
+- `not_reproduced`: you had what the report describes (its file, or steps that need none) and the
+  behaviour did not happen.
+- `needs_info`: the next step is the reporter's: a file, a setting or an answer only they have.
+- `cannot_test_here`: only an OS or hardware this machine doesn't have can show it (step 4).
+
 Write the comment to `<work dir>/comment.md`, from the template for the status in
-`references/comment-<status>.md`. Reference your screenshots as `![what it shows](./name.png)`; put
-`<!-- replay -->` where the replay block goes. Write for the reporter and maintainers: short,
-concrete, no speculation about the cause unless you saw it. If the bot has commented on the issue
-before, say what is new since that comment. Never refer to a dry run's comment, which nobody saw:
-write as if it didn't exist.
+`references/comment-<status>.md`, and keep to its length: a reader should get the verdict and what
+they can do in a few lines. Reference your screenshots as `![what it shows](./name.png)`; put
+`<!-- replay -->` where the replay block goes. Write for the reporter and maintainers. If the bot has
+commented on the issue before, say what is new since that comment. Never refer to a dry run's comment,
+which nobody saw: write as if it didn't exist.
 
 - State only what you checked. "The bot couldn't download the model (the site needs a login)" if you
-  tried; nothing about it if you didn't.
+  tried; nothing about it if you didn't. A claim about the G-code or the app needs the check that
+  shows it: if you looked at a few layers, say a few layers.
+- **No untested causes or workarounds.** Name a cause only when you saw it, and a workaround only when
+  you tried it and it worked. A maintainer's or another user's question or guess in the thread is not a
+  finding: don't present it as one.
+- **Say when the issue is closed or resolved** (`issue.md` gives its state, and the thread may say a
+  fix was merged): open with that, then what you found.
+- **Attachments the bot couldn't download:** your run's `fetch` record lists them in `not_downloaded`.
+  Name each one in the comment and ask for it again; don't write that nothing was attached. A
+  `…PackedDebugInfo…` zip carries the open project's 3MF, so a missing one means the project is missing.
 - Name printers, filaments, presets and settings exactly as the report does; don't expand or correct
   them.
-- Ask for each thing once: a project file already carries its settings and presets.
+- Ask for each thing once, and only for what you need: a project file already carries its settings,
+  presets and the version that saved it. Never ask for what the report says the reporter can't give
+  (a file they no longer have); ask for what would stand in for it.
+- **The reporter's language:** when the reporter writes in another language than English, end the
+  comment with two or three sentences in their language: the verdict and what you ask of them.
 - If a related issue looks like the same bug, say so in one line ("This looks like the same bug as
   #<n>."), whatever the status.
 
