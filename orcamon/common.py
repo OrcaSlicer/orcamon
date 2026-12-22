@@ -25,9 +25,10 @@ import tempfile
 USER_AGENT = "orcamon (OrcaSlicer issue bot; +https://github.com/OrcaSlicer/orcamon)"
 # Claude's credentials: only Claude's own process gets them, never the app, a browser or a comment.
 CLAUDE_SECRETS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
-# GitHub's: never in Claude's step.
+# GitHub's: never in Claude's step as they come. ORCAMON_READ_TOKEN, a GitHub App token that can only
+# read, reaches Claude as GH_TOKEN (triage.claude_env), and is kept out of everything else.
 GITHUB_SECRETS = ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
-                  "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RESULTS_URL", "ACTIONS_CACHE_URL")
+                  "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RESULTS_URL", "ACTIONS_CACHE_URL", "ORCAMON_READ_TOKEN")
 # Anthropic keys and tokens (sk-ant-api03-, sk-ant-oat01-, …) and GitHub tokens.
 SECRET_RE = re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}")
 OSES = ("Linux", "macOS", "Windows")

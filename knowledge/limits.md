@@ -16,7 +16,7 @@ Windows on the runner's desktop.
   `orcamon-app fetch-release` refuses older releases and the reporter's version can't be tried. Don't
   download one yourself. To see whether a bug is fixed already, look for
   the fix PR in the issue's timeline
-  (`curl -s "https://api.github.com/repos/OrcaSlicer/OrcaSlicer/issues/<n>/timeline"`) and compare its merge
+  (`gh api repos/OrcaSlicer/OrcaSlicer/issues/<n>/timeline`) and compare its merge
   date with the nightly's. (8 runs, among them #18230, #18440, #18540)
 - **Building OrcaSlicer from source and its developer tools**: runs use prebuilt nightlies. `out_of_scope`.
   (#18425, #18454)

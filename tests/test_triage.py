@@ -60,6 +60,16 @@ class TriageTest(TempHome):
         self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", seen)  # Claude's own
         self.assertIn("ORCAMON_PYTHON", seen)
         self.assertIn("TMPDIR", seen)  # temporary files stay in the run's folder
+        self.assertIn("GH_CONFIG_DIR", seen)  # gh never finds the runner account's own login
+
+    def test_claude_gets_the_apps_read_only_token_as_gh_token(self):
+        os.environ.update(ORCAMON_READ_TOKEN="read-only-value", FAKE_READ_TOKEN="read-only-value")
+        self.run_once("4")
+        with open(os.path.join(common.issue_dir(9), "env.log")) as f:
+            seen = json.load(f)
+        self.assertIn("GH_TOKEN", seen)  # the fake exits 9 when it is anything but the read-only token
+        self.assertNotIn("ORCAMON_READ_TOKEN", seen)
+        self.assertEqual(hist.last(hist.read(hist.path_for(9)), "run_end", "4")["status"], "not_reproduced")
 
     def test_claude_code_keeps_its_sandbox_off(self):
         os.environ["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"  # would force the sandbox on

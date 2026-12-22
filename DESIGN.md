@@ -26,6 +26,9 @@ workflow would not keep that lock, because its jobs would be defined in orcamon'
   Haiku can't answer, the issue runs, and the triage decides.
 - **`/bot orcamon …`:** only at the start of a comment, from someone with write access or above (the
   triage role too with `ORCAMON_ALLOW_TRIAGE`), checked through the API. The gate reacts 👀.
+- **A run from the Actions page:** with "Check scope with Haiku first" ticked (the default), Haiku
+  reads the issue as for a new one, and a no ends the run with Haiku's reason in the summary, posting
+  nothing. Unticked, the run starts whatever Haiku would say, as after `/bot orcamon`.
 - **The OS:**
   1. one the instructions name ("on Windows"), if `ORCAMON_OSES` lists it;
   2. else one the issue form's "Operating System" answer lists, Linux first, then Windows, then macOS;
@@ -68,6 +71,11 @@ the comments. Before upload, anything that looks like a credential is redacted, 
 every token in the environment. If any remains (say, in a binary file), nothing is uploaded and the next
 run starts a new session from the history. The artifact is kept for the repository's artifact retention
 (OrcaSlicer's is 60 days; 90 at most for a public repo); after that a run starts a new session.
+
+Dry runs keep a conversation of their own, `orcamon-dry-conversation-<N>`, which starts from the real
+one while there is no dry one yet. So a run that posts never continues a dry run's session, or
+remembers a comment nobody saw; a conversation saved under the real name that holds only dry runs is
+left alone too.
 
 Anyone signed in to GitHub can download a public repo's artifacts. The transcript holds the issue's
 text and what the bot did on the runner, nothing more.
@@ -187,8 +195,13 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
 
 ## Security
 
-- **Claude never holds a GitHub token.** The triage step refuses to start with one. Claude does hold
-  its own token, which its commands can read, so a prompt-injected run could leak it. It's a token of its own (`CLAUDE_CODE_OAUTH_TOKEN_ORCAMON`),
+- **Claude never holds a GitHub token that can write.** The triage step refuses to start with one. For
+  lookups Claude gets only a token of orcamon's own GitHub App (`ORCAMON_READER_APP_ID`), minted for
+  the run: the App can only read OrcaSlicer's code, issues and pull requests, so its token can't
+  write, nor can a leaked key mint one that does. The token expires within the hour. gh in
+  Claude's shell has a configuration of its own, so it never finds a login saved under the runner's
+  account. Claude does hold its own token, which its commands can read, so a prompt-injected run could
+  leak it. It's a token of its own (`CLAUDE_CODE_OAUTH_TOKEN_ORCAMON`),
   so revoking it leaves the dedup workflow alone.
 - **What publish trusts:** only prepare's step outputs, which the runner keeps out of Claude's reach,
   and files it checks against prepare's digests (its own code, gh). Claude can't pass variables to it

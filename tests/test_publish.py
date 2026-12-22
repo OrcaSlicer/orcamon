@@ -47,6 +47,10 @@ class PublishTextTest(unittest.TestCase):
         self.assertIn("`@decorator`", out)
         self.assertEqual(publish.clean_text("see https://evil.example/x."), "see (link removed).")
 
+    def test_the_read_only_token_is_never_posted(self):
+        with mock.patch.dict(os.environ, ORCAMON_READ_TOKEN="read-only-value-123"):
+            self.assertIn("ORCAMON_READ_TOKEN", publish.leaks("a comment quoting read-only-value-123"))
+
     def test_leaks(self):
         self.assertIsNone(publish.leaks("all fine"))
         self.assertIn("credential", publish.leaks("token sk-ant-oat01-abcdefghijklmnop"))
@@ -296,7 +300,8 @@ class VerifyRunTest(TempHome):
                    json.dumps({"steps": [{"tool": "app_wait"}, {"tool": "app_state", "expect": {"/tab": {"eq": "x"}}}]}))
         build = builds.Build(make_build(self.cache))
         harness = self.write(os.path.join(self.tmp, "orca_mcp.py"), FAKE_HARNESS)
-        with mock.patch.object(app, "HARNESS", harness), mock.patch.object(verify.time, "sleep") as self.sleep:
+        with mock.patch.object(app, "HARNESS", harness), mock.patch.object(verify, "time") as clock:
+            self.sleep = clock.sleep
             return verify.run(rdir, build, "9")
 
     def test_the_recording_is_encoded_before_the_app_stops(self):

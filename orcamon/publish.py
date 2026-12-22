@@ -402,6 +402,7 @@ def main(argv=None):
         write_report(number, run, repo, dry, result)
         packed = conversation.pack(number, common.issue_dir(number))
         common.set_output("conversation", packed or "")
+        common.set_output("conversation_name", conversation.artifact_name(number, dry))
         if dry and os.path.isdir(common.out_dir()):
             common.set_output("out", common.out_dir())
     return rc

@@ -34,6 +34,13 @@ Never put a token or a key in anything you write: the bot refuses to post a comm
 You cannot post to GitHub: the bot posts your comment after you end, by the rules in
 `references/outcomes.md`.
 
+**Looking things up on GitHub** (issues, pull requests, their comments and timelines, commits,
+releases): use `gh`, such as `gh issue view <n> -R OrcaSlicer/OrcaSlicer --comments`, `gh pr view <n> -R
+OrcaSlicer/OrcaSlicer` or `gh api repos/OrcaSlicer/OrcaSlicer/issues/<n>/timeline`. gh holds the bot's token for the run, which can
+only read. Don't use `curl` on `api.github.com`. If gh says it isn't logged in or is refused, do without
+that lookup and say in the comment what you couldn't check; never use another GitHub login or token,
+and never set `GH_TOKEN` or `GH_CONFIG_DIR` yourself.
+
 Follow the steps in order. Steps 3 and 4 may end the run early; step 7 always runs.
 
 ## 1. Orient
@@ -62,8 +69,8 @@ Follow the steps in order. Steps 3 and 4 may end the run early; step 7 always ru
   matter, the model, or the bug itself.
 - **Related issues.** The end of `issue.md` has the opening post of each issue and PR the thread refers
   to, the dedupe bot's candidates among them. Read them: the same bug may be known already, and those
-  threads may have a project file, a model or exact steps you can use. For their comments, use the
-  public API (`curl -s "https://api.github.com/repos/OrcaSlicer/OrcaSlicer/issues/<n>/comments"`).
+  threads may have a project file, a model or exact steps you can use. For their comments:
+  `gh api repos/OrcaSlicer/OrcaSlicer/issues/<n>/comments`.
   To use a file attached there, `orcamon-fetch --url <link>` downloads it into `inputs/` the way the
   reporter's files are (post-processing scripts removed); it prints the path to load.
 - **Links to other sites** are listed at the end of `issue.md` but not downloaded. Try one that points

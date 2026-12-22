@@ -12,6 +12,11 @@ inputs:
   github-token:
     description: The job's token
     default: ${{ github.token }}
+  read-token:
+    description: >-
+      A GitHub App token that can only read (actions/create-github-app-token), for Claude's lookups on
+      GitHub with gh. Empty: Claude does without them
+    default: ""
   dry-run:
     description: "true: post nothing; the run's summary shows the comment, with a preview of its files"
     default: "false"
@@ -72,12 +77,15 @@ runs:
         if [ "$RUNNER_OS" = Windows ]; then py=python; else py=$(command -v python3 || command -v python); fi
         "$py" -I -B -X utf8 "$GITHUB_ACTION_PATH/main.py" prepare
 
-    # No GitHub token in this step: Claude reads untrusted issue text.
+    # No GitHub token that can write in this step: Claude reads untrusted issue text. It gets only the
+    # App's read-only one.
     - name: Triage
       if: inputs.job == 'work' && steps.prepare.outputs.skip == 'false'
       shell: bash
       env:
         CLAUDE_CODE_OAUTH_TOKEN: ${{ inputs.claude-token }}
+        ORCAMON_READ_TOKEN: ${{ inputs.read-token }}
+        ORCAMON_GH: ${{ steps.prepare.outputs.gh }}
         ORCAMON_HOME: ${{ runner.temp }}/om
         ORCAMON_ISSUE: ${{ steps.prepare.outputs.issue }}
         ORCAMON_BUILD: ${{ steps.prepare.outputs.build }}
@@ -96,6 +104,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
+        ORCAMON_READ_TOKEN: ${{ inputs.read-token }}  # so that it is blanked out of what publish keeps
         ORCAMON_HOME: ${{ runner.temp }}/om
         ORCAMON_ISSUE: ${{ steps.prepare.outputs.issue }}
         ORCAMON_DRY_RUN: ${{ inputs.dry-run }}
@@ -113,7 +122,7 @@ runs:
       if: always() && inputs.job == 'work' && steps.publish.outputs.conversation != ''
       uses: actions/upload-artifact@v7
       with:
-        name: orcamon-conversation-${{ steps.prepare.outputs.issue }}
+        name: ${{ steps.publish.outputs.conversation_name }}
         path: ${{ steps.publish.outputs.conversation }}
         if-no-files-found: ignore
 

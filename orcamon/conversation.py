@@ -7,6 +7,10 @@
 No attachments (the next run downloads them again, from the machine's cache when it can) and no
 screenshots or recordings (they are in the bot's comments). Any runner can continue any issue.
 
+Dry runs keep a conversation of their own, orcamon-dry-conversation-<N>, which starts from the real one
+when there is no dry one yet. So a run that posts never continues what a dry run did, or remembers a
+comment nobody saw.
+
 Anyone signed in to GitHub can download a public repository's artifacts, so every text file is
 redacted (credential-like strings become [redacted]) before upload, and the upload is refused if one is
 still there. With ORCAMON_CONVERSATIONS set (orcamon try), conversations are kept in that local folder
@@ -27,8 +31,15 @@ SESSION_ID = re.compile(r"[0-9A-Fa-f-]{8,64}")
 REDACTED = "[redacted]"
 
 
-def artifact_name(number):
-    return f"orcamon-conversation-{int(number)}"
+def artifact_name(number, dry=False):
+    return f"orcamon-{'dry-' if dry else ''}conversation-{int(number)}"
+
+
+def only_dry_runs(folder, number):
+    """Whether a conversation's history has dry runs' publishes and no real one: a dry run's conversation,
+    saved under the real name before dry runs had their own."""
+    published = [r for r in hist.read(os.path.join(folder, f"hist_{int(number)}.jsonl")) if r.get("type") == "published"]
+    return bool(published) and all(r.get("dry_run") for r in published)
 
 
 def local_store():
@@ -106,13 +117,18 @@ def restore(repo, number, idir):
             return "none yet"
         sid = _place(src, number, idir)
         return f"from {src}" + ("" if sid else " (no session)")
+    dry = common.dry_run()
+    names = [artifact_name(number, dry=True), artifact_name(number)] if dry else [artifact_name(number)]
     art, ignored = None, 0
     try:
-        for candidate in github.artifacts(repo, artifact_name(number)):
-            if github.saved_by_orcamon(repo, candidate):
-                art = candidate
+        for name in names:
+            for candidate in github.artifacts(repo, name):
+                if github.saved_by_orcamon(repo, candidate):
+                    art = candidate
+                    break
+                ignored += 1
+            if art:
                 break
-            ignored += 1
     except (github.GitHubError, OSError) as e:
         return f"none: the artifact list failed ({e})"
     note = f"; ignored {ignored} artifact(s) not saved by orcamon's workflow" if ignored else ""
@@ -124,6 +140,8 @@ def restore(repo, number, idir):
             _safe_extract(os.path.join(tmp, "c.zip"), os.path.join(tmp, "x"))
         except (github.GitHubError, OSError, zipfile.BadZipFile) as e:
             return f"none: artifact {art['id']} could not be read ({e})"
+        if not dry and only_dry_runs(os.path.join(tmp, "x"), number):
+            return f"none: artifact {art['id']} holds dry runs only" + note
         sid = _place(os.path.join(tmp, "x"), number, idir)
     return f"artifact {art['id']} of {art.get('created_at', '?')}" + ("" if sid else " (no session)") + note
 

@@ -76,6 +76,24 @@ class GateTest(TempHome):
             out = gate.decide("issues", {"action": "opened", "issue": self.ISSUE}, "o/r")
         self.assertEqual((out["run"], out["post"]), (False, "Orca bot: not orcamon's business"))
 
+    def dispatch(self, gate_box, haiku):
+        payload = {"inputs": {"issue": "7", **({"gate": gate_box} if gate_box is not None else {})}}
+        with mock.patch.object(github, "get", return_value=self.ISSUE), \
+                mock.patch.object(gate, "ask_haiku", return_value=haiku) as asked:
+            return gate.decide("workflow_dispatch", payload, "o/r"), asked
+
+    def test_an_actions_page_run_asks_haiku_when_the_box_is_ticked(self):
+        out, asked = self.dispatch("true", (False, "a feature request"))
+        self.assertEqual((out["run"], out["post"]), (False, None))  # never posts for a maintainer's run
+        self.assertIn("a feature request", out["reason"])
+        self.assertIn("untick", out["reason"])
+        out, _ = self.dispatch(True, (True, "a crash"))  # a boolean input, as the event may carry it
+        self.assertTrue(out["run"])
+        for box in ("false", None):  # unticked, or a caller without the box
+            out, asked = self.dispatch(box, (False, "x"))
+            self.assertTrue(out["run"])
+            asked.assert_not_called()
+
     def test_some_issues_are_skipped_without_a_word(self):
         with mock.patch.object(gate, "ask_haiku") as haiku:
             for issue in (dict(self.ISSUE, user={"login": "x", "type": "Bot"}), dict(self.ISSUE, locked=True),
@@ -244,6 +262,49 @@ class ConversationTest(TempHome):
                              "artifact 9 of 2026-12-20T00:00:00Z; ignored 1 artifact(s) not saved by orcamon's workflow")
         self.assertEqual(downloaded, [9])  # never the planted one
         self.assertIsNotNone(conversation.session_file(self.idir, self.SID))
+
+    def artifact_zip(self, published):
+        src = os.path.join(self.tmp, "c.zip")
+        with zipfile.ZipFile(src, "w") as z:
+            z.writestr("hist_7.jsonl", "".join(json.dumps(r) + "\n" for r in [{"type": "run_start", "run": "1"}] + published))
+            z.writestr("session-id.txt", self.SID + "\n")
+            z.writestr(f"session/{self.SID}.jsonl", "{}\n")
+        return src
+
+    def restore_with(self, by_name, published):
+        """restore() with the artifacts by_name lists under each name; returns (result, names asked for)."""
+        src, asked = self.artifact_zip(published), []
+
+        def artifacts(repo, name):
+            asked.append(name)
+            return by_name.get(name, [])
+        with mock.patch.object(github, "artifacts", side_effect=artifacts), \
+                mock.patch.object(github, "saved_by_orcamon", return_value=True), \
+                mock.patch.object(github, "download_artifact", side_effect=lambda r, i, dest: os.replace(src, dest)):
+            return conversation.restore("o/r", 7, self.idir), asked
+
+    def test_a_dry_run_continues_its_own_conversation_else_the_real_one(self):
+        os.environ["ORCAMON_DRY_RUN"] = "1"
+        dry, real = {"id": 5, "created_at": "d"}, {"id": 4, "created_at": "r"}
+        got, asked = self.restore_with({"orcamon-dry-conversation-7": [dry], "orcamon-conversation-7": [real]}, [])
+        self.assertTrue(got.startswith("artifact 5 "))
+        self.assertEqual(asked, ["orcamon-dry-conversation-7"])
+        got, asked = self.restore_with({"orcamon-conversation-7": [real]}, [])
+        self.assertTrue(got.startswith("artifact 4 "))
+        self.assertEqual(asked, ["orcamon-dry-conversation-7", "orcamon-conversation-7"])
+
+    def test_a_real_run_never_continues_a_dry_run(self):
+        os.environ["ORCAMON_DRY_RUN"] = "0"
+        real = {"id": 4, "created_at": "r"}
+        dry_only = [{"type": "published", "dry_run": True, "status": "reproduced"}]
+        got, asked = self.restore_with({"orcamon-conversation-7": [real]}, dry_only)
+        self.assertEqual(asked, ["orcamon-conversation-7"])
+        self.assertEqual(got, "none: artifact 4 holds dry runs only")
+        self.assertIsNone(conversation.read_session_id(self.idir))
+        posted = dry_only + [{"type": "published", "status": "reproduced", "comment_url": "u"}]
+        got, _ = self.restore_with({"orcamon-conversation-7": [real]}, posted)
+        self.assertTrue(got.startswith("artifact 4 "))
+        self.assertEqual(conversation.artifact_name(7, dry=True), "orcamon-dry-conversation-7")
 
     def test_an_artifact_with_unsafe_paths_is_ignored(self):
         src = os.path.join(self.tmp, "c.zip")

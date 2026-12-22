@@ -13,7 +13,7 @@ with open(os.path.join(rdir, "..", "..", "args.log"), "a") as f:
     f.write(" ".join(args) + "\n")
 with open(os.path.join(rdir, "..", "..", "env.log"), "w") as f:
     json.dump(sorted(os.environ), f)
-if os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN"):
+if os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN", "") not in ("", os.environ.get("FAKE_READ_TOKEN")):
     sys.exit(9)
 resume = "--resume" in args
 sid = args[args.index("--resume" if resume else "--session-id") + 1]

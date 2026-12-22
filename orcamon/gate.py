@@ -6,7 +6,10 @@
   bot saw it; a maintainer who disagrees comments `/bot orcamon`.
 - `/bot orcamon …`: from someone with write access or above (ORCAMON_ALLOW_TRIAGE=1 lets the triage
   role in too), checked through the API. The gate reacts 👀; no Haiku.
-- workflow_dispatch with an issue number: a maintainer starting a run from the Actions page.
+- workflow_dispatch with an issue number: a maintainer starting a run from the Actions page. With its
+  "Check scope with Haiku first" box ticked (gate: true), Haiku reads the issue as for a new one, and a
+  no ends the run with Haiku's reason in the summary, posting nothing; unticked, the run starts whatever
+  Haiku would say, as after /bot orcamon.
 
 The OS is the one the maintainer's instructions name ("on Windows"), else one the issue form lists,
 Linux first, among the OSes that have runners (ORCAMON_OSES, default Linux), else the first of those.
@@ -130,9 +133,15 @@ def decide(event_name, payload, repo):
             out["reason"] = "workflow_dispatch needs an issue number"
             return out
         issue = github.get(f"repos/{repo}/issues/{n}")
-        instructions = (payload.get("inputs") or {}).get("instructions") or ""
+        inputs = payload.get("inputs") or {}
+        instructions = inputs.get("instructions") or ""
         out.update(run="pull_request" not in issue, reason="started from the Actions page",
                    os=choose_os(issue_oses(issue.get("body")), requested_os(instructions), available_oses()))
+        if out["run"] and str(inputs.get("gate", "")).lower() == "true":
+            run, reason = ask_haiku(issue)
+            if not run:
+                out.update(run=False, reason=f"Haiku: not an app bug ({reason}); to run it anyway, untick "
+                                             "\"Check scope with Haiku first\"")
         return out
     if event_name == "issues":
         if payload.get("action") != "opened":

@@ -58,6 +58,7 @@ def choose_session(idir, triggers):
 def claude_env(issue, run, rdir, build):
     # Never CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: it turns Claude Code's command sandbox on whatever the
     # settings say, and OrcaSlicer's headless screen and Chrome can't start in that sandbox.
+    read_token = os.environ.get("ORCAMON_READ_TOKEN")
     env = common.without(os.environ, common.GITHUB_SECRETS + STEP_FILES + ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",))
     if app.display_args():
         for var in ("DISPLAY", "WAYLAND_DISPLAY"):
@@ -67,11 +68,19 @@ def claude_env(issue, run, rdir, build):
     tmp = os.path.join(common.home(), "tmp")
     os.makedirs(tmp, exist_ok=True)
     env.update(TMPDIR=tmp, TEMP=tmp, TMP=tmp)
+    # GitHub, for Claude: the App's read-only token when there is one, which gh and `gh api` use, and a gh
+    # configuration of its own, so gh never finds a login saved under the runner's account.
+    gh_config = os.path.join(common.home(), "gh")
+    os.makedirs(gh_config, exist_ok=True)
+    env["GH_CONFIG_DIR"] = gh_config
+    if read_token:
+        env["GH_TOKEN"] = read_token
+    gh_dirs = [os.path.dirname(os.environ["ORCAMON_GH"])] if os.environ.get("ORCAMON_GH") else []
     env.update(ORCAMON_ISSUE=str(issue), ORCAMON_RUN_ID=str(run), ORCAMON_RUN_DIR=rdir, ORCAMON_MARK=str(run),
                ORCAMON_BUILD=build.name, ORCAMON_HOME=common.home(), CLAUDE_CONFIG_DIR=common.claude_dir(),
                ORCA_MCP_SESSION=os.path.join(rdir, "orca", "session.json"), ORCAMON_OS=common.this_os(),
                ORCAMON_PYTHON=sys.executable, PYTHONUTF8="1",  # Claude's own scripts read and write UTF-8 too
-               PATH=common.bin_dir() + os.pathsep + env.get("PATH", ""))
+               PATH=os.pathsep.join([common.bin_dir()] + gh_dirs + [env.get("PATH", "")]))
     return env
 
 
@@ -82,7 +91,7 @@ def mcp_config(rdir, build):
     common.write_json(path, {"mcpServers": {"orcaslicer": {
         "type": "stdio", "command": build.bin,
         "args": ["--mcp-stdio", "--datadir", os.path.join(rdir, "orca", "datadir")],
-        "env": {k: "" for k in common.CLAUDE_SECRETS}}}})  # the bridge is the app: no credentials
+        "env": {k: "" for k in common.CLAUDE_SECRETS + ("GH_TOKEN",)}}}})  # the bridge is the app: no credentials
     return path
 
 
