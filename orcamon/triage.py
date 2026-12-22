@@ -20,7 +20,6 @@ import re
 import shutil
 import subprocess
 import sys
-import threading
 import time
 import uuid
 
@@ -34,8 +33,6 @@ AUTH_FAILURE = re.compile(r"authentication_error|authentication_failed|invalid (
                           r"|token (?:is )?(?:expired|invalid|revoked)|not logged in", re.I)
 SCRATCH = {"stream.jsonl", "claude.stderr", "comment.md"}  # the run's working files, not evidence
 STEP_FILES = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
-USAGE_REQUEST = "orcamon-usage"  # the id of the get_usage request in Claude's stream
-USAGE_WINDOWS = ("five_hour", "seven_day")
 
 
 def model():
@@ -84,94 +81,27 @@ def mcp_config(rdir, build):
     return path
 
 
-class Stream:
-    """Claude's stream-json output, copied line by line to stream.jsonl as it comes, watched for the
-    turn's result and for the answer to the usage request."""
-
-    def __init__(self, pipe, out):
-        self.pipe, self.out = pipe, out
-        self.result, self.usage, self.ended = threading.Event(), threading.Event(), threading.Event()
-        self.thread = threading.Thread(target=self._read, daemon=True)
-        self.thread.start()
-
-    def _read(self):
-        try:
-            for line in self.pipe:
-                self.out.write(line)
-                self.out.flush()
-                if not line.startswith(b"{"):
-                    continue
-                try:
-                    msg = json.loads(line)
-                except ValueError:
-                    continue
-                if msg.get("type") == "result":
-                    self.result.set()
-                elif msg.get("type") == "control_response" and \
-                        (msg.get("response") or {}).get("request_id") == USAGE_REQUEST:
-                    self.usage.set()
-        except (OSError, ValueError):
-            pass
-        finally:
-            self.ended.set()
-
-    def wait(self, event, timeout):
-        """Until event or the end of the output; whether event came."""
-        deadline = time.time() + timeout
-        while not (event.is_set() or self.ended.is_set()) and time.time() < deadline:
-            event.wait(0.5)
-        return event.is_set()
-
-
-def send(proc, msg):
-    try:
-        proc.stdin.write((json.dumps(msg) + "\n").encode("utf-8"))
-        proc.stdin.flush()
-        return True
-    except (OSError, ValueError):  # Claude already ended
-        return False
-
-
 def run_claude(claude, issue, run, idir, rdir, build, session_id, resume):
-    """Claude works on the issue. The prompt goes in as a stream-json message, so that once Claude is done
-    the same process can be asked for the plan's usage (get_usage): Claude Code learns it from the API's
-    answers, and the bot's token, being inference-only, can't read it anywhere else. Closing Claude's
-    input then ends it."""
     os.makedirs(os.path.join(rdir, "orca", "datadir"), exist_ok=True)
     name, effort = model()
-    cmd = [claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+    cmd = [claude, "-p", f"/orcamon {issue} .work/{run}",
            *(["--resume", session_id] if resume else ["--session-id", session_id]),
+           "--output-format", "stream-json", "--verbose",
            "--mcp-config", mcp_config(rdir, build), "--strict-mcp-config", "--model", name, "--effort", effort]
     if os.environ.get("ORCAMON_MAX_BUDGET_USD"):
         cmd += ["--max-budget-usd", os.environ["ORCAMON_MAX_BUDGET_USD"]]
     timeout = common.env_int("ORCAMON_CLAUDE_TIMEOUT_S", 2400)
-    prompt = {"type": "user", "message": {"role": "user", "content": f"/orcamon {issue} .work/{run}"}}
     with open(os.path.join(rdir, "stream.jsonl"), "ab") as out, open(os.path.join(rdir, "claude.stderr"), "ab") as err:
-        proc = subprocess.Popen(cmd, cwd=idir, env=claude_env(issue, run, rdir, build), stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=err, **procs.group_kwargs())
-        stream = Stream(proc.stdout, out)
+        proc = subprocess.Popen(cmd, cwd=idir, env=claude_env(issue, run, rdir, build), stdout=out, stderr=err,
+                                stdin=subprocess.DEVNULL, **procs.group_kwargs())
         try:
-            if send(proc, prompt) and not stream.wait(stream.result, timeout) and not stream.ended.is_set():
-                common.log(f"Claude ran past {timeout} s; stopping it")
-                procs.kill_tree(proc)
-            elif stream.result.is_set() and send(proc, {"type": "control_request", "request_id": USAGE_REQUEST,
-                                                        "request": {"subtype": "get_usage", "skip_behaviors": True}}):
-                stream.wait(stream.usage, 60)
-            try:
-                proc.stdin.close()
-            except OSError:
-                pass
-            try:
-                return proc.wait(timeout=120)
-            except subprocess.TimeoutExpired:
-                common.log("Claude didn't end after its work was done; stopping it")
-                procs.kill_tree(proc)
-                return proc.returncode if proc.returncode is not None else -1
+            return proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            common.log(f"Claude ran past {timeout} s; stopping it")
+            procs.kill_tree(proc)
+            return proc.returncode if proc.returncode is not None else -1
         finally:
             procs.kill_tree(proc, grace=5)  # whatever it left in its group
-            stream.thread.join(10)
-            if not stream.thread.is_alive():  # else something outside the group still holds the pipe
-                proc.stdout.close()
 
 
 def _tail(rdir):
@@ -187,9 +117,8 @@ def resume_failed(rdir):
 
 
 def read_stream(rdir):
-    """(session id, result message, latest rate-limit info, the plan's usage) from Claude Code's
-    stream-json output. The usage is get_usage's answer, None when Claude Code gave none."""
-    sid, result, limit, plan = None, None, None, None
+    """(session id, result message, latest rate-limit info) from Claude Code's stream-json output."""
+    sid, result, limit = None, None, None
     try:
         with open(os.path.join(rdir, "stream.jsonl"), encoding="utf-8", errors="replace") as f:
             for line in f:
@@ -204,18 +133,13 @@ def read_stream(rdir):
                     result = msg
                 elif msg.get("type") == "rate_limit_event" and isinstance(msg.get("rate_limit_info"), dict):
                     limit = msg["rate_limit_info"]
-                elif msg.get("type") == "control_response":
-                    r = msg.get("response") or {}
-                    if r.get("request_id") == USAGE_REQUEST and r.get("subtype") == "success":
-                        plan = r.get("response") if isinstance(r.get("response"), dict) else None
     except OSError:
         pass
-    return sid, result, limit, plan
+    return sid, result, limit
 
 
-def usage_of(result, limit, plan=None):
-    """The run's tokens, the subscription's limit and the plan's usage windows, for run_end and the log
-    line."""
+def usage_of(result, limit):
+    """The run's tokens and the subscription's limit, for run_end and the log line."""
     u = (result or {}).get("usage") or {}
     out = {"input_tokens": (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
            + (u.get("cache_read_input_tokens") or 0),
@@ -224,10 +148,6 @@ def usage_of(result, limit, plan=None):
     if limit:
         out["limit"] = {k: limit.get(k) for k in ("status", "rateLimitType", "utilization", "resetsAt",
                                                   "isUsingOverage") if limit.get(k) is not None}
-    windows = (plan or {}).get("rate_limits") or {}
-    out["plan"] = {w: {"utilization": windows[w].get("utilization"), "resets_at": windows[w].get("resets_at")}
-                   for w in USAGE_WINDOWS if isinstance(windows.get(w), dict)
-                   and isinstance(windows[w].get("utilization"), (int, float))}
     return out
 
 
@@ -235,41 +155,28 @@ def _count(n):
     return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else str(n)
 
 
-def _resets(t):
-    """ ", resets 2026-12-26 01:00 UTC" for an epoch time or an ISO one, else ""."""
-    if not t:
-        return ""
-    try:
-        when = (dt.datetime.fromtimestamp(float(t), tz=dt.timezone.utc) if isinstance(t, (int, float))
-                or str(t).replace(".", "", 1).isdigit() else common.parse_iso(str(t)))
-        return f", resets {when.astimezone(dt.timezone.utc):%Y-%m-%d %H:%M} UTC"
-    except (ValueError, OverflowError, OSError, TypeError):
-        return ""
-
-
 def usage_line(usage):
-    """tokens 1.2M in (1.1M cached), 35k out; this week 23% used, resets 2026-12-26 01:00 UTC
-
-    The week's usage is the plan's (get_usage). The limit Claude Code reported is added when it says
-    more: a limit hit or close, overage in use, or no week's usage to show."""
+    """tokens 1.2M in (1.1M cached), 35k out; limit five_hour: allowed, 42% used, resets 18:00 UTC"""
     line = (f"tokens {_count(usage.get('input_tokens', 0))} in ({_count(usage.get('cached_tokens', 0))} cached), "
             f"{_count(usage.get('output_tokens', 0))} out")
-    week = (usage.get("plan") or {}).get("seven_day")
-    if week:
-        line += f"; this week {week['utilization']:.0f}% used{_resets(week.get('resets_at'))}"
     lim = usage.get("limit")
-    if lim and (not week or lim.get("status") != "allowed" or lim.get("isUsingOverage")):
+    if lim:
         parts = [str(lim.get("status", "?"))]
         if isinstance(lim.get("utilization"), (int, float)):
             u = lim["utilization"]
             parts.append(f"{u * 100 if u <= 1 else u:.0f}% used")
-        resets = _resets(lim.get("resetsAt"))
-        if resets:
-            parts.append(resets[2:])
+        if lim.get("resetsAt"):
+            try:
+                t = lim["resetsAt"]
+                when = (dt.datetime.fromtimestamp(float(t), tz=dt.timezone.utc) if isinstance(t, (int, float))
+                        or str(t).replace(".", "", 1).isdigit() else common.parse_iso(str(t)))
+                parts.append(f"resets {when.astimezone(dt.timezone.utc):%Y-%m-%d %H:%M} UTC")
+            except (ValueError, OverflowError, OSError):
+                pass
         if lim.get("isUsingOverage"):
             parts.append("using overage")
         line += f"; limit {lim.get('rateLimitType') or 'window'}: " + ", ".join(parts)
-    elif not lim and not week:
+    else:
         line += "; no limit reported"
     return line
 
@@ -361,11 +268,11 @@ def main(argv=None):
             sid, resume, why = str(uuid.uuid4()), False, "the last session could not be resumed"
             conversation.write_session_id(idir, sid)
             rc = run_claude(claude, number, run, idir, rdir, build, sid, False)
-        reported, result, limit, plan = read_stream(rdir)
+        reported, result, limit = read_stream(rdir)
         if reported and reported != sid:  # Claude Code moved the conversation to a new id: follow it
             sid, why = reported, why or "Claude Code gave the resumed conversation a new id"
             conversation.write_session_id(idir, sid)
-        end.update(session_id=sid, resumed=resume, usage=usage_of(result, limit, plan))
+        end.update(session_id=sid, resumed=resume, usage=usage_of(result, limit))
         if why:
             end["new_session"] = why
         stop_apps(rdir)
@@ -389,9 +296,6 @@ def main(argv=None):
             end["status"] = "no_record"
         common.log(f"Claude exited {rc}; {'resumed' if resume else 'new'} session; result: {end['status']}")
         common.log(usage_line(end["usage"]))
-        if not end["usage"]["plan"]:
-            common.log("no plan usage: " + ("Claude Code didn't answer get_usage" if plan is None else
-                                            f"get_usage had none (rate_limits_available: {plan.get('rate_limits_available')})"))
         return 0
     finally:
         stop_apps(rdir)

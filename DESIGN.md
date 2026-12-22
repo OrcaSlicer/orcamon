@@ -147,15 +147,13 @@ presets that carry a post-processing script, before any MCP call.
 Each run logs one public line, also kept in its `run_end` record:
 
 ```
-orcamon: tokens 1.2M in (1.1M cached), 35k out; this week 23% used, resets 2026-12-26 01:00 UTC
+orcamon: tokens 1.2M in (1.1M cached), 35k out; limit seven_day: allowed, resets 2026-12-26 01:00 UTC
 ```
 
-The token counts come from Claude Code's result message. The week's usage is the plan's, as `/usage`
-shows it: once Claude is done, triage asks the same Claude Code process for it (the `get_usage`
-control request, which is why the prompt goes in as a stream-json message). The bot's token is
-inference-only, so nothing else can read it. When Claude Code has none to give, the line falls back to
-the limit from its `rate_limit_event`, which carries a percentage only near the limit, and the log
-says so. The limit is also added when it is hit, close, or in overage.
+The token counts come from Claude Code's result message, and the limit from its `rate_limit_event`,
+which carries a percentage only when the account is near the limit. The plan's usage as `/usage` shows
+it can't be read with the bot's token: a `claude setup-token` login is inference-only, and Claude Code's
+`get_usage` answers it with no plan limits.
 
 ## Labels
 
