@@ -171,8 +171,10 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
 - **What remains:** a run could plant code somewhere else that `publish` runs, such as the runner's
   Python. That would let it post or label as the bot for the minute before the job's token expires.
   The token has no `contents` permission, so code is out of reach.
-- **The runner's account:** a misled run can reach whatever that account can. Use an account without
-  personal logins, as GitHub advises for any self-hosted runner.
+- **The runner's account:** a misled run can reach whatever that account can: its files, SSH keys,
+  logins and keyring. Claude's commands run without Claude Code's sandbox, which keeps OrcaSlicer's
+  headless screen and Chrome from starting, and a run has no one to approve a command outside it. Use
+  an account without personal logins, as GitHub advises for any self-hosted runner.
 - **What posts:** links only to OrcaSlicer's GitHub, no @mentions, and nothing that looks like a
   credential. Public logs carry status lines only: no issue text, transcripts or tokens.
 - **On the web** (`orcamon-browse`, WebFetch): the bot identifies as a bot, logs in nowhere and solves
