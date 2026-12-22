@@ -102,6 +102,64 @@ class HookTest(TempHome):
         finally:
             del os.environ["ORCAMON_RUN_DIR"]
 
+    def test_launch_prints_the_session_without_the_token(self):
+        make_build(self.cache)
+        os.environ.update(ORCAMON_BUILD="20261221-1651-abcdef1", ORCAMON_RUN_DIR=os.path.join(self.tmp, "run"))
+        printed = json.dumps({"port": 4321, "token": "a1b2c3d4" * 8, "pid": 7}, indent=2) + "\n"
+        out = io.StringIO()
+        try:
+            with mock.patch.object(app.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=printed, stderr="")), \
+                    mock.patch("sys.stdout", out):
+                self.assertEqual(app.main(["launch"]), 0)
+        finally:
+            del os.environ["ORCAMON_RUN_DIR"]
+        self.assertNotIn("a1b2c3d4", out.getvalue())
+        self.assertEqual(json.loads(out.getvalue())["port"], 4321)
+
+    def test_launch_starts_again_on_another_port_when_one_is_taken(self):
+        b = builds.Build(make_build(self.cache))
+        launches = []
+
+        def run(cmd, **kw):
+            if "launch" in cmd:
+                launches.append(int(cmd[cmd.index("--port") + 1]))
+                return mock.Mock(returncode=1 if len(launches) == 1 else 0, stdout="{}", stderr="not ready")
+            return mock.Mock(returncode=0)  # stop
+        with mock.patch.object(app.subprocess, "run", side_effect=run) as sp, \
+                mock.patch.object(app, "free_port", side_effect=[5001, 5002]), \
+                mock.patch.object(app, "port_taken", side_effect=lambda port: port == 5001), \
+                mock.patch.object(app.common, "log"):
+            self.assertEqual(app.launch(b, self.tmp, {}).returncode, 0)
+        self.assertEqual(launches, [5001, 5002])
+        self.assertIn("stop", sp.call_args_list[1][0][0])  # the first app is stopped before the next try
+        self.assertEqual(sp.call_args_list[0][0][0][4], app.HARNESS)
+        with mock.patch.object(app.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="", stderr="crashed")), \
+                mock.patch.object(app, "port_taken", return_value=False):
+            self.assertEqual(app.launch(b, self.tmp, {}).returncode, 1)  # any other failure: no retry
+
+    def test_cli_runs_the_build_on_a_fresh_datadir_and_refuses_originals(self):
+        b = builds.Build(make_build(self.cache))
+        run = os.path.join(self.tmp, "run")
+        os.environ.update(ORCAMON_BUILD=b.name, ORCAMON_RUN_DIR=run, ORCAMON_ISSUE="3", ORCAMON_RUN_ID="8")
+        try:
+            bad = make_3mf(os.path.join(self.tmp, "bad.3mf"), {"post_process": ["x"]})
+            good = make_3mf(os.path.join(self.tmp, "good.3mf"), {"layer_height": "0.2"})
+            with mock.patch.object(app.subprocess, "run", return_value=mock.Mock(returncode=0)) as sp, \
+                    mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(app.main(["cli", "--", "--slice", "0", bad]), 2)
+                self.assertEqual(app.main(["cli", "--", "--load-settings", f"{good};{bad}", good]), 2)
+                self.assertEqual(app.main(["cli", "--", "--datadir", self.tmp, good]), 2)
+                sp.assert_not_called()
+                self.assertEqual(app.main(["cli", "--", "--slice", "0", good]), 0)
+            cmd = sp.call_args[0][0]
+            self.assertEqual(cmd[:3], [b.bin, "--datadir", os.path.join(run, "orca", "cli-datadir")])
+            self.assertEqual(cmd[3:5], ["--outputdir", os.path.join(run, "cli-out")])
+            self.assertEqual(cmd[5:], ["--slice", "0", good])
+            self.assertEqual(hist.last(hist.read(hist.path_for(3)), "guard", "8")["tool"], "cli")
+        finally:
+            for var in ("ORCAMON_RUN_DIR", "ORCAMON_ISSUE", "ORCAMON_RUN_ID"):
+                del os.environ[var]
+
     def test_verify_never_runs_a_refused_replay(self):
         rdir = common.run_dir(3, "9")
         os.makedirs(rdir)

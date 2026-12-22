@@ -17,7 +17,6 @@ most. The retrospective (`/orcamon-retro`) maintains it; maintainers teach it wi
 1. Launch with `orcamon-app launch` before any orcaslicer tool; relaunch with `--fresh` for a clean datadir.
 2. Load reporters' files from `inputs/` (post-processing scripts removed), never `inputs/.originals/`.
 3. A replay's last step asserts the correct behaviour; no recording steps in a replay.
-4. Stay in the issue's folder and use absolute paths. After a `cd` into the work dir, Write and Edit are
-   refused there (13 of the first 105 runs).
+4. Stay in the issue's folder and use absolute paths.
 5. The record's `classification` is one of `bug`, `crash`, `feature`, `question`, `support`, `duplicate`,
-   `other`. `hist-append` doesn't check it.
+   `other`; `hist-append` refuses a record the schema doesn't allow, and says why.

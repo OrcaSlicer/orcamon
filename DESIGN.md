@@ -124,10 +124,13 @@ after. When GitHub has nothing new, or can't be reached, the newest build here i
 |---|---|---|---|
 | Nightly | AppImage, `--appimage-extract` (no FUSE) | universal dmg: `hdiutil attach`, `ditto` the app | portable zip |
 | The app shows on | a private headless screen per run (gnome-shell, KWin or Xvfb) | the logged-in desktop | the logged-in desktop |
-| Profiles for the harness | a symlink | a symlink | a junction (no rights needed) |
 
-The MCP harness (`tools/mcp/orca_mcp.py`) is fetched at the build's own commit, so it always matches
-the app. Each launch takes a free port.
+orcamon starts and drives a build with OrcaSlicer's own harness, `tools/mcp/orca_mcp.py`, kept
+unmodified in [orcamon/vendor](orcamon/vendor/README.md). It works through the app's command-line flags
+and MCP tools, which every build shares, so one copy serves every nightly. Each launch takes a free
+port; when another runner's app took the same port first, the launch starts again on another. Only
+nightlies can be tested until 2.6, the first release with the MCP server; `fetch-release` refuses older
+ones before downloading anything.
 
 ## Two levels of skill
 
@@ -200,7 +203,12 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
 - **What posts:** links only to OrcaSlicer's GitHub, no @mentions, and nothing that looks like a
   credential. Public logs carry status lines only: no issue text, transcripts or tokens. The run's
   summary, public too, also shows the comment and Claude's summary of its run, both cleaned and checked
-  as a posted comment is.
+  as a posted comment is. A posted replay's models, projects and presets go in a zip, without a
+  reporter's original, a file that names a post-processing script, or one holding anything like a
+  credential. `orcamon-app launch` keeps the app's MCP token out of Claude's transcript.
+- **Claude's files:** its permission rules name the issue's folder by its absolute path, so they hold
+  wherever its shell has moved, and its temporary files go to the run's folder, which the runner
+  empties after the job.
 - **On the web** (`orcamon-browse`, WebFetch): the bot identifies as a bot, logs in nowhere and solves
   no CAPTCHAs.
 - **This repo's `main`** decides what the runners do: protect it, or pin a commit in the caller.

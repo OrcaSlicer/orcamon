@@ -16,6 +16,7 @@ those, never a file Claude could have edited.
 import hashlib
 import os
 import pathlib
+import re
 import shutil
 import sys
 
@@ -65,11 +66,24 @@ def write_wrappers(folder):
         os.chmod(p, 0o755)
 
 
-def write_claude_config(mcp_skill):
+def rule_path(path):
+    """An absolute path as Claude Code's permission rules write one: //home/x, or //c/Users/x on Windows,
+    where Claude Code matches paths in POSIX form. A rule written ./x is read against the shell's current
+    folder, so after a cd into the work dir it stops matching."""
+    p = os.path.abspath(path).replace("\\", "/")
+    m = re.match(r"^([A-Za-z]):/(.*)$", p)
+    if m:
+        p = f"/{m.group(1).lower()}/{m.group(2)}"
+    return "/" + p
+
+
+def write_claude_config(mcp_skill, idir):
+    """The settings, with the permission rules' ./ paths anchored at the issue's folder, and the skills."""
     cdir = common.claude_dir()
     os.makedirs(os.path.join(cdir, "skills"), exist_ok=True)
     with open(os.path.join(common.action_dir(), "claude", "settings.json"), encoding="utf-8") as f:
         settings = f.read().replace("{orcamon}", command_prefix().replace("\\", "\\\\").replace('"', '\\"'))
+    settings = settings.replace("(./", f"({rule_path(idir)}/")
     common.write_text(os.path.join(cdir, "settings.json"), settings)
     skill = os.path.join(cdir, "skills", "orcamon")
     shutil.copytree(os.path.join(common.action_dir(), "skills", "orcamon"), skill)
@@ -121,7 +135,7 @@ def main(argv=None):
     claude, gh = tools.claude(), tools.gh()
     build = builds.nightly()
     builds.cleanup()
-    write_claude_config(tools.mcp_skill())
+    write_claude_config(tools.mcp_skill(), idir)
     write_wrappers(common.bin_dir())
     with open(gh, "rb") as f:
         gh_digest = hashlib.sha256(f.read()).hexdigest()

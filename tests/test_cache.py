@@ -155,18 +155,37 @@ class BuildsTest(TempHome):
             builds.release_asset({"assets": []}, "Linux", "X64")
 
     def fake_unpack(self, asset_file, app):
-        os.makedirs(os.path.join(app, "resources", "profiles", "BBL"))
+        os.makedirs(app)
         with open(os.path.join(app, "AppRun"), "w") as f:
             f.write("app")
-        return "AppRun", os.path.join("resources", "profiles")
+        return "AppRun"
+
+    def test_a_release_before_mcp_is_refused_before_any_download(self):
+        with mock.patch.object(github, "get") as api, mock.patch.object(cache, "fetch") as fetch:
+            for tag in ("v2.5.4", "v2.3.1", "2.5.0"):
+                with self.assertRaises(SystemExit) as e:
+                    builds.release(tag)
+                self.assertIn("first ships in 2.6", str(e.exception))
+        api.assert_not_called()
+        fetch.assert_not_called()
+
+    def test_a_release_here_needs_no_github(self):
+        make_build(self.cache, name="v2.7.0")
+        with mock.patch.object(github, "get") as api:
+            self.assertEqual(builds.release("v2.7.0").name, "v2.7.0")
+        api.assert_not_called()
+
+    def test_release_version(self):
+        self.assertEqual(builds.release_version("v2.6.0-beta"), (2, 6, 0))
+        self.assertEqual(builds.release_version("2.10"), (2, 10, 0))
+        self.assertLess(builds.release_version("v2.5.4"), builds.FIRST_MCP_RELEASE)
+        self.assertGreaterEqual(builds.release_version("v2.6.0-alpha"), builds.FIRST_MCP_RELEASE)
 
     def test_install_then_reuse(self):
         src = self.write(os.path.join(self.tmp, "asset"), "bytes")
         real_fetch = cache.fetch
 
         def fetch(url, dest, **kw):
-            if url.startswith("https://raw.githubusercontent.com/OrcaSlicer/OrcaSlicer/abcdef1234/"):
-                return real_fetch(f"file:{os.path.abspath(os.path.join(ROOT, 'main.py'))}", dest)
             return real_fetch("file:" + src, dest, **kw)
         unpackers = {f"_unpack_{o}": mock.DEFAULT for o in ("linux", "macos", "windows")}
         with mock.patch.object(cache, "fetch", side_effect=fetch), \
@@ -178,8 +197,6 @@ class BuildsTest(TempHome):
         self.assertEqual(sum(f.call_count for f in m.values()), 1)
         self.assertEqual(again.folder, b.folder)
         self.assertTrue(os.path.isfile(b.bin))
-        self.assertTrue(os.path.isfile(b.harness))
-        self.assertTrue(os.path.isdir(os.path.join(b.folder, "harness", "resources", "profiles", "BBL")))
         self.assertEqual(b.commit, "abcdef1234")
         self.assertEqual([n for n in os.listdir(builds.builds_dir()) if n.startswith(".")], [])
 
@@ -216,7 +233,7 @@ class PrepareTest(TempHome):
         self.assertNotEqual(prepare.action_digest(root), before)
 
     def test_claude_config_and_wrappers(self):
-        prepare.write_claude_config(None)
+        prepare.write_claude_config(None, common.issue_dir(5))
         prepare.write_wrappers(common.bin_dir())
         cdir = common.claude_dir()
         with open(os.path.join(cdir, "settings.json")) as f:
@@ -224,6 +241,11 @@ class PrepareTest(TempHome):
         hook = settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
         self.assertTrue(hook.endswith("guard-hook"))
         self.assertIn("main.py", hook)
+        rules = settings["permissions"]["allow"] + settings["permissions"]["deny"]
+        anchored = prepare.rule_path(common.issue_dir(5))
+        self.assertIn(f"Write({anchored}/.work/**)", rules)
+        self.assertIn(f"Edit({anchored}/hist_*.jsonl)", rules)
+        self.assertFalse([r for r in rules if "(./" in r])
         self.assertTrue(os.path.isfile(os.path.join(cdir, "skills", "orcamon", "SKILL.md")))
         self.assertTrue(os.path.isfile(os.path.join(cdir, "skills", "orcamon", "knowledge", "INDEX.md")))
         for name in prepare.COMMANDS:

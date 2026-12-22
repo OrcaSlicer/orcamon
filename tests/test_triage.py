@@ -59,6 +59,7 @@ class TriageTest(TempHome):
             self.assertNotIn(var, seen)
         self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", seen)  # Claude's own
         self.assertIn("ORCAMON_PYTHON", seen)
+        self.assertIn("TMPDIR", seen)  # temporary files stay in the run's folder
 
     def test_claude_code_keeps_its_sandbox_off(self):
         os.environ["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"  # would force the sandbox on

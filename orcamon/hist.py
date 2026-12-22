@@ -106,6 +106,52 @@ def _inline_comment(record, hist_path):
     return record
 
 
+TYPES = {"string": lambda v: isinstance(v, str),
+         "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+         "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+         "array": lambda v: isinstance(v, list),
+         "object": lambda v: isinstance(v, dict)}
+
+
+def schema():
+    return common.read_json(os.path.join(common.action_dir(), "skills", "orcamon", "references",
+                                         "record.schema.json"))
+
+
+def _value_problems(key, value, spec):
+    if "const" in spec and value != spec["const"]:
+        return [f"{key} must be {json.dumps(spec['const'])}"]
+    if "enum" in spec and value not in spec["enum"]:
+        return [f"{key} must be one of {', '.join(map(str, spec['enum']))}, not {json.dumps(value)}"]
+    kind = spec.get("type")
+    if kind in TYPES and not TYPES[kind](value):
+        return [f"{key} must be a{'n' if kind[0] in 'aeiou' else ''} {kind}"]
+    if kind == "number" and not spec.get("minimum", value) <= value <= spec.get("maximum", value):
+        return [f"{key} must be between {spec.get('minimum')} and {spec.get('maximum')}"]
+    if kind == "array" and "items" in spec:
+        return [p for i, item in enumerate(value) for p in _value_problems(f"{key}[{i}]", item, spec["items"])]
+    return []
+
+
+def claude_record_problems(record):
+    """What makes Claude's record wrong, by record.schema.json and the rules its descriptions give for
+    each status; empty when it is right. Keys the schema doesn't name are allowed."""
+    sch = schema()
+    problems = [f"{key} is missing" for key in sch["required"] if key not in record]
+    for key, value in record.items():
+        if key in sch["properties"]:
+            problems += _value_problems(key, value, sch["properties"][key])
+    status = record.get("status")
+    if status in ("out_of_scope", "cannot_test_here") and not record.get("scope_reason"):
+        problems.append(f"a {status} record needs a scope_reason")
+    if status not in ("out_of_scope", "error", None):
+        if not record.get("summary"):
+            problems.append(f"a {status} record needs a summary")
+        if not str(record.get("comment") or "").strip():
+            problems.append(f"a {status} record needs its comment (comment_file)")
+    return problems
+
+
 def cli_append(argv=None, stdin=None):
     """hist-append <hist file> ['<json record>']   (without the record argument, it is read from stdin)"""
     argv = sys.argv[1:] if argv is None else argv
@@ -121,6 +167,10 @@ def cli_append(argv=None, stdin=None):
             raise ValueError(f'type "{record["type"]}" is written by the scripts')
         if isinstance(record, dict):
             record = _inline_comment(record, path)
+            problems = claude_record_problems(record) if record.get("type") == "claude" else []
+            if problems:
+                raise ValueError("the record wasn't added: " + "; ".join(problems) +
+                                 " (references/record.schema.json)")
         rec = append(path, record)
     except (OSError, ValueError) as e:
         print(f"hist-append: {e}", file=sys.stderr)

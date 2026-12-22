@@ -12,8 +12,9 @@ Windows on the runner's desktop.
   of another OS, `cannot_test_here`, naming the OS it needs, unless the report suggests it also
   happens on this run's OS.
 - **GPU-driver specific rendering**: only one GPU here; say so if it doesn't show.
-- **Releases up to v2.5.4**: they have no MCP server, so `orcamon-app fetch-release` fails (HTTP 404) and
-  the reporter's version can't be tried. Don't retry it. To see whether a bug is fixed already, look for
+- **Releases before 2.6**: OrcaSlicer's MCP server first ships in 2.6, so only nightlies can be tested.
+  `orcamon-app fetch-release` refuses older releases and the reporter's version can't be tried. Don't
+  download one yourself. To see whether a bug is fixed already, look for
   the fix PR in the issue's timeline
   (`curl -s "https://api.github.com/repos/OrcaSlicer/OrcaSlicer/issues/<n>/timeline"`) and compare its merge
   date with the nightly's. (8 runs, among them #18230, #18440, #18540)

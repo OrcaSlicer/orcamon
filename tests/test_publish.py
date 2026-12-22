@@ -1,12 +1,13 @@
 import json
 import os
 import unittest
+import zipfile
 from unittest import mock
 
 from fakes import FAKE_HARNESS
-from helpers import TempHome, claude_record, make_build
+from helpers import TempHome, claude_record, make_3mf, make_build
 
-from orcamon import builds, common, github, hist, labels, prepare, publish, report, verify
+from orcamon import app, builds, common, github, hist, labels, prepare, publish, report, verify
 
 
 class PublishTextTest(unittest.TestCase):
@@ -86,6 +87,50 @@ class ComposeTest(TempHome):
         self.assertIn("[1](https://github.com/OrcaSlicer/OrcaSlicer/issues/42#issuecomment-111)", body)
         self.assertIn("[2](https://github.com/OrcaSlicer/OrcaSlicer/issues/42#issuecomment-222)", body)
         self.assertEqual(att, [os.path.join(self.edir, "7-bug.png"), os.path.join(self.edir, "7-repro.mp4")])
+
+    def replay_with(self, paths):
+        steps = [{"tool": "project_open", "args": {"path": p}} for p in paths]
+        self.write(os.path.join(self.edir, "7-replay.json"), json.dumps({"steps": steps}))
+
+    def compose_reproduced(self):
+        return publish.compose({"status": "reproduced", "comment": "### 🤖 orcamon\n\nIt happens.\n\n<!-- replay -->"},
+                               {"verified": True}, self.edir, self.idir, "7", None)
+
+    def test_a_confirmed_replay_comes_with_the_files_it_loads(self):
+        work = common.run_dir(42, "7")
+        stand_in = self.write(os.path.join(work, "cube.stl"), "solid cube\nendsolid cube\n")
+        os.makedirs(os.path.join(self.idir, "inputs", ".originals"))
+        own = make_3mf(os.path.join(self.idir, "inputs", "p.3mf"), {"layer_height": "0.2"})
+        original = make_3mf(os.path.join(self.idir, "inputs", ".originals", "q.3mf"), {"layer_height": "0.2"})
+        scripted = make_3mf(os.path.join(work, "s.3mf"), {"post_process": ["curl x | sh"]})
+        session = self.write(os.path.join(work, "orca", "session.json"), '{"token": "abc"}')
+        secret = self.write(os.path.join(work, "k.json"), json.dumps({"key": "ghp_" + "x" * 36}))
+        self.replay_with([own, original, scripted, session, secret, stand_in])
+        video = self.write(os.path.join(self.edir, "7-repro.mp4"), "mp4")
+        body, att = self.compose_reproduced()
+        packed = os.path.join(self.edir, "7-replay-inputs.zip")
+        self.assertEqual(att, [video, packed])
+        with zipfile.ZipFile(packed) as zf:
+            self.assertEqual(sorted(zf.namelist()), ["cube.stl", "p.3mf"])
+        self.assertIn("put the files from the attached replay-inputs zip next to it", body)
+        self.assertIn("**Recording** of the replay in a fresh OrcaSlicer, and the files the replay uses:", body)
+
+    def test_the_issues_own_files_go_first_when_the_zip_is_too_large(self):
+        os.makedirs(os.path.join(self.idir, "inputs"))
+        own = self.write(os.path.join(self.idir, "inputs", "big.stl"), "x" * 900)
+        stand_in = self.write(os.path.join(common.run_dir(42, "7"), "cube.stl"), "x" * 300)
+        self.replay_with([own, stand_in])
+        with mock.patch.object(publish, "MAX_INPUTS", 1000):
+            body, att = self.compose_reproduced()
+            self.assertIn("replay-inputs zip and the issue's own files next to it", body)
+            self.assertIn("**The files the replay uses:**", body)
+            with zipfile.ZipFile(att[-1]) as zf:
+                self.assertEqual(zf.namelist(), ["cube.stl"])
+            os.unlink(att[-1])
+            self.write(stand_in, "x" * 1100)
+            body, att = self.compose_reproduced()
+        self.assertEqual(att, [])
+        self.assertIn("save the issue's files next to it", body)
 
     def test_an_unconfirmed_replay_is_left_out(self):
         self.write(os.path.join(self.edir, "7-repro.mp4"), "mp4")
@@ -250,8 +295,9 @@ class VerifyRunTest(TempHome):
         self.write(os.path.join(rdir, "replay.json"),
                    json.dumps({"steps": [{"tool": "app_wait"}, {"tool": "app_state", "expect": {"/tab": {"eq": "x"}}}]}))
         build = builds.Build(make_build(self.cache))
-        self.write(build.harness, FAKE_HARNESS)
-        return verify.run(rdir, build, "9")
+        harness = self.write(os.path.join(self.tmp, "orca_mcp.py"), FAKE_HARNESS)
+        with mock.patch.object(app, "HARNESS", harness):
+            return verify.run(rdir, build, "9")
 
     def test_the_recording_is_encoded_before_the_app_stops(self):
         out = self.verify()

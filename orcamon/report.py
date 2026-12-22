@@ -43,8 +43,11 @@ def _media(path, alt=""):
     name = os.path.basename(path)
     if os.path.getsize(path) > MAX_EMBED:
         return f"<p><em>{html.escape(name)}: too large to show here</em></p>"
-    if MIME.get(os.path.splitext(path)[1].lower(), "").startswith("video/"):
+    kind = MIME.get(os.path.splitext(path)[1].lower(), "")
+    if kind.startswith("video/"):
         return f'<video controls preload="metadata" src="{_data_uri(path)}"></video>'
+    if not kind:  # a file to download, such as the replay's inputs
+        return f'<p><a download="{html.escape(name)}" href="{_data_uri(path)}">{html.escape(name)}</a></p>'
     return f'<img alt="{html.escape(alt or name)}" src="{_data_uri(path)}">'
 
 

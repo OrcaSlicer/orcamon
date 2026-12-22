@@ -22,8 +22,9 @@ import os
 import re
 import shutil
 import subprocess
+import zipfile
 
-from . import common, conversation, github, hist, labels, prepare, report
+from . import common, conversation, github, hist, labels, prepare, report, sanitize
 
 STATUSES = ("out_of_scope", "cannot_test_here", "needs_info", "reproduced", "not_reproduced", "error")
 OUT_OF_SCOPE_TEXT = "Orca bot: not orcamon's business"
@@ -31,6 +32,9 @@ ATTACH_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov", ".webm")
 ALLOWED_LINK = re.compile(r"^https://github\.com/(OrcaSlicer/|user-attachments/)")
 MAX_BODY = 60_000
 REPLAY_MARK = "<!-- replay -->"
+# The files a replay loads that are zipped with it: models, projects and presets.
+INPUT_EXT = (".stl", ".3mf", ".step", ".stp", ".obj", ".amf", ".ply", ".svg", ".json", ".ini")
+MAX_INPUTS = 20 << 20  # GitHub takes attachments up to 25 MB
 
 
 def validate(record):
@@ -124,6 +128,74 @@ def published_replay(path, idir):
     return json.dumps(fix(replay), indent=2, ensure_ascii=False)
 
 
+def replay_files(path, idir):
+    """The files in the issue folder that the replay at path names, in order."""
+    replay = common.read_json(path)
+    root = os.path.normcase(os.path.realpath(idir))
+    found = []
+
+    def walk(v):
+        if isinstance(v, str) and os.path.isabs(v) and os.path.isfile(v):
+            real = os.path.realpath(v)
+            if os.path.normcase(real).startswith(root + os.sep) and real not in found:
+                found.append(real)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+        elif isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+    walk(replay)
+    return found
+
+
+def file_leaks(path):
+    """Why a file can't be posted because it holds something like a credential, or None. A 3MF is a zip,
+    so its entries are read one by one."""
+    try:
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as zf:
+                texts = (zf.read(i).decode("latin-1") for i in zf.infolist() if i.file_size <= MAX_INPUTS)
+                return next((r for r in map(leaks, texts) if r), None)
+        with open(path, "rb") as f:
+            return leaks(f.read(MAX_INPUTS + 1).decode("latin-1"))
+    except (OSError, zipfile.BadZipFile, RuntimeError) as e:
+        return f"it can't be read ({e.__class__.__name__})"
+
+
+def pack_inputs(files, idir, dest):
+    """Zip the models, projects and presets a posted replay loads, so a reader can run it: (the zip or
+    None, whether the issue's own files were left out). The issue's own files are already on the issue,
+    so they are the first to go when the zip would be too large. Never a reporter's original (it may run
+    a script), anything in the app's folders, or a file that names a post-processing script or holds
+    something like a credential."""
+    root = os.path.realpath(idir)
+    own = os.path.join(root, "inputs") + os.sep
+    usable = []
+    for path in files:
+        parts = os.path.relpath(path, root).split(os.sep)
+        if not path.lower().endswith(INPUT_EXT) or ".originals" in parts or "orca" in parts:
+            continue
+        reason = sanitize.file_has_script(path) or file_leaks(path)
+        if reason:
+            common.log(f"not attaching {os.path.basename(path)}: {reason}")
+            continue
+        usable.append(path)
+    left_out = False
+    if sum(map(os.path.getsize, usable)) > MAX_INPUTS:
+        left_out = any(p.startswith(own) for p in usable)
+        usable = [p for p in usable if not p.startswith(own)]
+    if not usable or sum(map(os.path.getsize, usable)) > MAX_INPUTS:
+        return None, left_out
+    names = {}
+    for path in usable:  # the replay names each file by its base name, so the first of a name wins
+        names.setdefault(os.path.basename(path), path)
+    with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, path in names.items():
+            zf.write(path, name)
+    return dest, left_out
+
+
 def comment_link(repo, number, request_id):
     return f"https://github.com/{repo}/issues/{number}#issuecomment-{request_id}"
 
@@ -143,11 +215,16 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
     # The replay and its recording are posted only when the check confirms them: one that doesn't show
     # the bug would mislead whoever runs or watches it.
     confirmed = status == "reproduced" and bool((verify or {}).get("verified"))
-    replay = published_replay(os.path.join(edir, f"{run}-replay.json"), idir) if confirmed else None
-    block = ""
+    replay_path = os.path.join(edir, f"{run}-replay.json")
+    replay = published_replay(replay_path, idir) if confirmed else None
+    block, inputs = "", None
     if replay and len(replay) < 30_000:
+        inputs, left_out = pack_inputs(replay_files(replay_path, idir), idir,
+                                       os.path.join(edir, f"{run}-replay-inputs.zip"))
+        files = ("put the files from the attached replay-inputs zip" + (" and the issue's own files" if left_out else "")
+                 if inputs else "save the issue's files")
         block = ("<details><summary>replay.json (Action Replay, or <code>orca-slicer --run replay.json</code>; "
-                 "save the issue's files next to it)</summary>\n\n```json\n" + replay.strip() + "\n```\n</details>")
+                 f"{files} next to it)</summary>\n\n```json\n" + replay.strip() + "\n```\n</details>")
     body = body.replace(REPLAY_MARK, block) if REPLAY_MARK in body else (body + ("\n\n" + block if block else ""))
     handled = ""
     if commands and repo and number:
@@ -159,9 +236,15 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
     body = body[:MAX_BODY - 2000] + notice + "\n\n" + footer
     attachments = [os.path.join(edir, f"{run}-{n}") for n in dict.fromkeys(kept)]
     video = os.path.join(edir, f"{run}-repro.mp4")
-    if confirmed and os.path.isfile(video):
-        body += "\n\n**Recording** of the replay in a fresh OrcaSlicer:\n"  # gh appends the video after this
-        attachments.append(video)
+    video = video if confirmed and os.path.isfile(video) else None
+    # gh appends the attachments the text doesn't show after its last line, in this order.
+    if video and inputs:
+        body += "\n\n**Recording** of the replay in a fresh OrcaSlicer, and the files the replay uses:\n"
+    elif video:
+        body += "\n\n**Recording** of the replay in a fresh OrcaSlicer:\n"
+    elif inputs:
+        body += "\n\n**The files the replay uses:**\n"
+    attachments += [f for f in (video, inputs) if f]
     return body, attachments
 
 
@@ -181,7 +264,7 @@ def post_comment(gh, repo, number, body_file, attachments):
         body = f.read()
     body = re.sub(r"!?\[[^\]]*\]\(\./[^)\s]+\)\n?", "", body)
     if attachments:
-        body += "\n\n<sub>The bot's screenshots and recording could not be attached this time.</sub>"
+        body += "\n\n<sub>The bot's screenshots, recording and files could not be attached this time.</sub>"
     return github.comment(repo, number, body).get("html_url")
 
 

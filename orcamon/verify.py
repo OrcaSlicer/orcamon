@@ -31,8 +31,8 @@ def classify(replay, result):
     return "broken", f"step {failed} ({step.get('tool')}) failed with reason {kind!r}, not the final assertion"
 
 
-def _harness(build, args, env, timeout):
-    p = subprocess.run([sys.executable, "-I", "-X", "utf8", build.harness] + args, env=env, capture_output=True,
+def _harness(args, env, timeout):
+    p = subprocess.run([sys.executable, "-I", "-X", "utf8", app.HARNESS] + args, env=env, capture_output=True,
                        text=True, timeout=timeout)
     return p.returncode, p.stdout, p.stderr
 
@@ -45,16 +45,16 @@ def _json_prefix(text):
         return None
 
 
-def finish_recording(build, env):
+def finish_recording(env):
     """Stop the recording and wait for its MP4. recording_stop replies while the MP4 is still being encoded, as
     a job under "encode", and stopping OrcaSlicer would cut that short."""
-    _, stdout, _ = _harness(build, ["call", "recording_stop", '{"silent": true}'], env, 120)
+    _, stdout, _ = _harness(["call", "recording_stop", '{"silent": true}'], env, 120)
     job = ((_json_prefix(stdout) or {}).get("encode") or {}).get("job")
     if not job:
         common.log("verify: the recording was not encoded")
         return
     wait = {"for": "job", "job": job, "timeout_s": 45}  # --wait asks again until the job ends
-    _harness(build, ["call", "app_wait", json.dumps(wait), "--wait"], env, ENCODE_TIMEOUT_S)
+    _harness(["call", "app_wait", json.dumps(wait), "--wait"], env, ENCODE_TIMEOUT_S)
 
 
 def run(rdir, build, mark):
@@ -80,21 +80,21 @@ def run(rdir, build, mark):
         if os.path.lexists(path):
             os.unlink(path)
     try:
-        rc, _, err = _harness(build, app.launch_args(build, datadir, app.free_port()), env, 300)
-        if rc != 0:
-            out.update(outcome="error", detail=f"launch failed: {err.strip()[-300:]}")
+        p = app.launch(build, datadir, env)
+        if p.returncode != 0:
+            out.update(outcome="error", detail=f"launch failed: {(p.stderr or '').strip()[-300:]}")
             return out
         out["ran"] = True
         rec = {"target": "main", "captions": True, "fps": 10, "max_dim": 1600, "max_seconds": 900,
                "encode": True, "codec": "h264", "save_path": os.path.join(rdir, "repro.mkv"), "overwrite": True}
-        _harness(build, ["call", "recording_start", json.dumps(rec)], env, 60)
-        rc, stdout, _ = _harness(build, ["run-replay", replay_path, "--out", os.path.join(rdir, "verify")], env, 1200)
+        _harness(["call", "recording_start", json.dumps(rec)], env, 60)
+        rc, stdout, _ = _harness(["run-replay", replay_path, "--out", os.path.join(rdir, "verify")], env, 1200)
         result = _json_prefix(stdout)
         outcome, detail = classify(replay, result)
         out.update(outcome=outcome, detail=detail, verified=outcome == "verified",
                    failed_step=(result or {}).get("failed_step"), steps=len(replay.get("steps") or []))
-        finish_recording(build, env)
-        _harness(build, ["screenshot", os.path.join(rdir, "verify-final.png"), "--target", "main"], env, 60)
+        finish_recording(env)
+        _harness(["screenshot", os.path.join(rdir, "verify-final.png"), "--target", "main"], env, 60)
     except subprocess.TimeoutExpired as e:
         what = f"timed out: {' '.join(map(str, e.cmd[5:7]))}"
         if "outcome" in out:  # the verdict stands without its recording or screenshot
@@ -103,7 +103,7 @@ def run(rdir, build, mark):
             out.update(outcome="error", detail=what)
     finally:
         try:
-            _harness(build, ["stop"], env, 90)
+            _harness(["stop"], env, 90)
         except subprocess.TimeoutExpired:
             pass
         out["video"] = "repro.mp4" if os.path.isfile(video) else None

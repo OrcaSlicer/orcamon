@@ -62,6 +62,11 @@ def claude_env(issue, run, rdir, build):
     if app.display_args():
         for var in ("DISPLAY", "WAYLAND_DISPLAY"):
             env.pop(var, None)  # the app runs on a private headless screen, never on a desktop
+    # Temporary files stay in the run's folder, which the runner empties after the job. Short, because
+    # programs put sockets in it (a socket's path may not exceed about 100 characters).
+    tmp = os.path.join(common.home(), "tmp")
+    os.makedirs(tmp, exist_ok=True)
+    env.update(TMPDIR=tmp, TEMP=tmp, TMP=tmp)
     env.update(ORCAMON_ISSUE=str(issue), ORCAMON_RUN_ID=str(run), ORCAMON_RUN_DIR=rdir, ORCAMON_MARK=str(run),
                ORCAMON_BUILD=build.name, ORCAMON_HOME=common.home(), CLAUDE_CONFIG_DIR=common.claude_dir(),
                ORCA_MCP_SESSION=os.path.join(rdir, "orca", "session.json"), ORCAMON_OS=common.this_os(),
@@ -197,10 +202,8 @@ def stop_apps(rdir):
         session = os.path.join(rdir, "orca", name)
         if os.path.exists(session):
             try:
-                b = app.current_build(session)
-                subprocess.run([sys.executable, "-I", "-X", "utf8", b.harness, "stop"], timeout=90,
-                               env=app.app_env(session), capture_output=True)
-            except (OSError, SystemExit, subprocess.TimeoutExpired):
+                app.harness(["stop"], app.app_env(session), timeout=90, capture_output=True)
+            except (OSError, subprocess.TimeoutExpired):
                 pass
 
 

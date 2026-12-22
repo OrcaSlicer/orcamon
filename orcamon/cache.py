@@ -1,6 +1,6 @@
 """The machine's cache, shared by every runner on it: builds, tools and downloads, each fetched once.
 
-    <cache>/builds/<date>-<commit>/        a nightly, unpacked, with the MCP harness of its commit (builds.py)
+    <cache>/builds/<date>-<commit>/        a nightly, unpacked (builds.py)
     <cache>/tools/                         gh, at a pinned version
     <cache>/downloads/<hash of url>/       issue attachments, as uploaded
     <cache>/skills/                        the orcaslicer-mcp-skills skill, by commit

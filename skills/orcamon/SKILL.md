@@ -121,9 +121,17 @@ Drive the app through the **orcaslicer MCP tools**, following the `orcaslicer-mc
 orcamon-app launch                                   # this run's nightly, on this run's datadir
 orcamon-app launch --fresh                           # the same, on a new empty datadir
 orcamon-app builds                                   # the builds on this machine; launch --build <name>
-orcamon-app fetch-release v2.5.4                     # fetch a stable release, then launch --build v2.5.4
+orcamon-app fetch-release <tag>                      # a stable release from 2.6 on, then launch --build <tag>
+orcamon-app cli -- --slice 0 <abs path in inputs/>   # the build's command line, no window, fresh datadir
 orcamon-app stop
 ```
+
+Start OrcaSlicer only through `orcamon-app`, whose guard refuses files that would run a reporter's
+script; never run a build or a downloaded app yourself. `fetch-release` refuses releases before 2.6,
+the first with the MCP server, so until then only nightlies can be tested. A command-line bug needs no
+window: `orcamon-app cli` writes its output to `<work dir>/cli-out` unless you pass `--outputdir`; a
+replay can't run a command, so give the command and what it printed in the comment. Keep downloads and
+scratch files in your work dir, not in `/tmp`.
 
 On Linux the app runs on a private headless screen. On macOS and Windows it opens on the runner's
 desktop: work only with its own window, through the tools.
@@ -164,8 +172,10 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
   program on the next G-code export; the copies in `inputs/` have it removed. If the issue is about
   the post-processing script itself, don't run the reporter's script: use a harmless one of your own.
 - Budget: about 15 minutes. Vary what the report leaves open; stop when the observable is clear.
-- If it doesn't show on the nightly, try the reporter's version (`--build`): showing there means it is
-  probably fixed already (`not_reproduced`, say so).
+- If it doesn't show on the nightly and the reporter runs 2.6 or later, try their version
+  (`fetch-release`, then `launch --build`): showing there means it is probably fixed already
+  (`not_reproduced`, say so). Before 2.6 no release can be tried; look for the fixing pull request
+  instead (knowledge/limits.md).
 - A crash is reproduced when the app dies doing the steps: note the step, check `orcamon-app call app_log`.
 
 ## 6. Capture (only when reproduced)
@@ -184,9 +194,11 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
 
 The bot then runs the replay once more in a fresh app and records it. It posts the replay and the
 recording only if the replay fails exactly at that last step; a reproduced issue is labelled `bug` and
-`bot_verified` either way. Files at the top of your work dir can be
-attached to the comment; put bulky or throwaway files (exports, G-code, unpacked copies) in a
-subfolder, which is not kept.
+`bot_verified` either way. The pictures your comment shows are attached to it. With a posted replay,
+the models, projects and presets it loads from the issue's folder go along in a zip, so a stand-in
+model you made is fine (up to 20 MB in all; the reporter's own files are the first left out, since
+they are on the issue already). Put bulky or throwaway files (exports, G-code, unpacked copies) in a
+subfolder of your work dir.
 
 ## 7. Report and record (always)
 

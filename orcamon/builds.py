@@ -3,12 +3,10 @@
     <cache>/builds/<date>-<commit>/      a nightly (or <tag>/ for a stable release)
         app/                             the app: the AppImage extracted (Linux, no FUSE needed), the .app
                                          copied out of the dmg (macOS), the portable zip unpacked (Windows)
-        harness/tools/mcp/orca_mcp.py    the MCP harness at the build's commit
-        harness/resources/profiles       the app's own profiles, where the harness looks for them
         build.json                       what it is and where its binary is
     <cache>/builds/latest-<os>-<arch>.json   which nightly is the newest here
 
-Names are short on purpose: Windows paths stop at 260 characters, and the profiles folder is deep.
+Names are short on purpose: Windows paths stop at 260 characters, and the app's profiles folder is deep.
 A run takes one build at its start (ORCAMON_BUILD), so a newer nightly fetched by another runner in the
 middle of the run changes nothing for it.
 """
@@ -49,7 +47,6 @@ class Build:
         self.commit = info.get("commit")
         self.asset = info.get("asset")
         self.bin = os.path.join(folder, info.get("bin", ""))
-        self.harness = os.path.join(folder, "harness", "tools", "mcp", "orca_mcp.py")
 
     def __repr__(self):
         return f"Build({self.name})"
@@ -80,7 +77,7 @@ def get(name=None):
     name = name or os.environ.get("ORCAMON_BUILD") or (common.read_json(latest_pointer(), {}) or {}).get("name")
     if not name or not NAME_RE.match(name) or not os.path.isfile(os.path.join(builds_dir(), name, "build.json")):
         raise SystemExit(f"no build {name!r} here; `orcamon-app builds` lists them, "
-                         "`orcamon-app fetch-release v2.5.4` fetches a stable release")
+                         "`orcamon-app fetch-release <tag>` fetches a stable release")
     return Build(os.path.join(builds_dir(), name))
 
 
@@ -137,7 +134,7 @@ def _unpack_linux(asset_file, app):
     if p.returncode != 0:
         raise OSError(f"--appimage-extract failed: {p.stderr[-300:].decode('utf-8', 'replace')}")
     os.replace(os.path.join(work, "squashfs-root"), app)
-    return "AppRun", os.path.join("resources", "profiles")
+    return "AppRun"
 
 
 def _unpack_macos(asset_file, app):
@@ -156,7 +153,7 @@ def _unpack_macos(asset_file, app):
     contents = os.path.join(bundles[0], "Contents")
     with open(os.path.join(app, contents, "Info.plist"), "rb") as f:
         exe = plistlib.load(f).get("CFBundleExecutable") or "OrcaSlicer"
-    return os.path.join(contents, "MacOS", exe), os.path.join(contents, "Resources", "profiles")
+    return os.path.join(contents, "MacOS", exe)
 
 
 def _unpack_windows(asset_file, app):
@@ -168,23 +165,7 @@ def _unpack_windows(asset_file, app):
     exes = [os.path.join(d, f) for d, _, fs in os.walk(app) for f in fs if f.lower() == "orca-slicer.exe"]
     if not exes:
         raise OSError("the zip holds no orca-slicer.exe")
-    exe = os.path.relpath(min(exes, key=len), app)
-    return exe, os.path.join(os.path.dirname(exe), "resources", "profiles")
-
-
-def link_dir(target, link):
-    """A link to a folder: a symlink, else (Windows without the right) a junction, else a copy."""
-    try:
-        os.symlink(target, link, target_is_directory=True)
-        return
-    except OSError:
-        if sys.platform != "win32":
-            raise
-    try:
-        import _winapi
-        _winapi.CreateJunction(target, link)
-    except (ImportError, OSError):
-        shutil.copytree(target, link)
+    return os.path.relpath(min(exes, key=len), app)
 
 
 def install(name, url, commit, asset_name, size=None, digest=None):
@@ -204,18 +185,13 @@ def install(name, url, commit, asset_name, size=None, digest=None):
             sha = digest.split(":", 1)[1] if digest and digest.startswith("sha256:") else None
             asset_file = cache.fetch(url, os.path.join(tmp, "dl", asset_name), size=size, sha256=sha, timeout=600)
             unpack = {"Linux": _unpack_linux, "macOS": _unpack_macos, "Windows": _unpack_windows}[common.this_os()]
-            exe, profiles = unpack(asset_file, os.path.join(tmp, "app"))
+            exe = unpack(asset_file, os.path.join(tmp, "app"))
             shutil.rmtree(os.path.join(tmp, "dl"), ignore_errors=True)
-            cache.fetch(f"https://raw.githubusercontent.com/{app_repo()}/{commit}/tools/mcp/orca_mcp.py",
-                        os.path.join(tmp, "harness", "tools", "mcp", "orca_mcp.py"))
-            os.makedirs(os.path.join(tmp, "harness", "resources"))
             os.replace(tmp, final)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
-        # The profiles are linked once the build is in its final folder (a Windows junction needs the
-        # final path). build.json comes last: its presence is what says the build is complete.
-        link_dir(os.path.join(final, "app", profiles), os.path.join(final, "harness", "resources", "profiles"))
+        # build.json comes last: its presence is what says the build is complete.
         common.write_json(os.path.join(final, "build.json"), {
             "name": name, "commit": commit, "asset": asset_name, "bin": os.path.join("app", exe),
             "os": common.this_os(), "arch": common.this_arch(), "fetched_at": common.iso(common.utcnow())})
@@ -244,10 +220,29 @@ def nightly():
     return build
 
 
+# OrcaSlicer's MCP server, which orcamon drives the app through, first ships in 2.6.
+FIRST_MCP_RELEASE = (2, 6, 0)
+
+
+def release_version(tag):
+    """v2.6.0-beta → (2, 6, 0)."""
+    numbers = [int(n) for n in re.findall(r"\d+", tag.lstrip("vV").split("-")[0])[:3]]
+    return tuple(numbers + [0] * (3 - len(numbers)))
+
+
 def release(tag):
-    """A stable release (v2.5.4), fetched if it isn't here."""
+    """A stable release, fetched if it isn't here. A release before the first with the MCP server is
+    refused before anything is downloaded: orcamon could install it, but not drive it."""
     if not re.fullmatch(r"v?\d+(\.\d+)*([-.][A-Za-z0-9.]+)?", tag):
         raise SystemExit(f"not a release tag: {tag}")
+    if release_version(tag) < FIRST_MCP_RELEASE:
+        raise SystemExit(f"{tag} has no MCP server, which OrcaSlicer first ships in "
+                         f"{'.'.join(map(str, FIRST_MCP_RELEASE[:2]))}, so orcamon can't drive it. To see whether a "
+                         "bug is fixed already, look for the fixing pull request instead (knowledge/limits.md).")
+    if os.path.isfile(os.path.join(builds_dir(), tag, "build.json")):  # here already: no GitHub calls
+        build = get(tag)
+        cache.touch(build.folder)
+        return build
     rel = github.get(f"repos/{app_repo()}/releases/tags/{tag}")
     asset = release_asset(rel)
     commit, _ = tag_commit(app_repo(), tag)

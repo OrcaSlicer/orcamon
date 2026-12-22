@@ -83,16 +83,13 @@ def claude_record(issue, run, status="not_reproduced", comment="### 🤖 orcamon
 
 
 def make_build(cache_root, name="20261221-1651-abcdef1", bin_body=None):
-    """A build in the cache as builds.install leaves it, with a stand-in binary and harness."""
+    """A build in the cache as builds.install leaves it, with a stand-in binary."""
     folder = os.path.join(cache_root, "builds", name)
     os.makedirs(os.path.join(folder, "app"), exist_ok=True)
-    os.makedirs(os.path.join(folder, "harness", "tools", "mcp"), exist_ok=True)
     exe = os.path.join(folder, "app", "AppRun")
     with open(exe, "w") as f:
         f.write(bin_body or "#!/bin/sh\nexit 0\n")
     os.chmod(exe, 0o755)
-    with open(os.path.join(folder, "harness", "tools", "mcp", "orca_mcp.py"), "w") as f:
-        f.write("import sys\nprint('harness', *sys.argv[1:])\n")
     with open(os.path.join(folder, "build.json"), "w") as f:
         json.dump({"name": name, "commit": "abcdef1" + "0" * 33, "asset": "x", "bin": os.path.join("app", "AppRun")}, f)
     return folder

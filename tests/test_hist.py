@@ -2,6 +2,7 @@ import io
 import json
 import os
 import unittest
+from unittest import mock
 
 from helpers import TempHome
 
@@ -37,7 +38,8 @@ class HistTest(TempHome):
 
     def test_cli_only_writes_issue_hist_files(self):
         os.makedirs(os.path.dirname(self.path()))
-        self.assertEqual(hist.cli_append([self.path(), '{"type":"claude","summary":"ok"}']), 0)
+        ok = '{"type":"claude","status":"error","classification":"bug","summary":"ok"}'
+        self.assertEqual(hist.cli_append([self.path(), ok]), 0)
         self.assertEqual(hist.cli_append([os.path.join(self.tmp, "elsewhere.jsonl"), '{"type":"claude"}']), 1)
         wrong = os.path.join(common.issue_dir(123), "hist_124.jsonl")
         self.assertEqual(hist.cli_append([wrong, '{"type":"claude"}']), 1)
@@ -52,7 +54,8 @@ class HistTest(TempHome):
         os.makedirs(work)
         with open(os.path.join(work, "comment.md"), "w", encoding="utf-8") as f:
             f.write("### 🤖 orcamon\n\nA \"quoted\" comment.\n")
-        record = json.dumps({"type": "claude", "status": "needs_info", "comment_file": ".work/7/comment.md"})
+        record = json.dumps({"type": "claude", "status": "needs_info", "classification": "bug", "summary": "s",
+                             "comment_file": ".work/7/comment.md"})
         self.assertEqual(hist.cli_append([self.path()], io.StringIO(record)), 0)
         rec = hist.read(self.path())[-1]
         self.assertEqual(rec["comment"], "### 🤖 orcamon\n\nA \"quoted\" comment.\n")
@@ -60,6 +63,20 @@ class HistTest(TempHome):
         outside = self.write(os.path.join(self.tmp, "secret.txt"), "not the issue's")
         self.assertEqual(hist.cli_append([self.path(), json.dumps({"type": "claude", "comment_file": outside})]), 1)
         self.assertEqual(len(hist.read(self.path())), 1)
+
+    def test_cli_refuses_a_record_the_schema_doesnt_allow(self):
+        base = {"type": "claude", "status": "out_of_scope", "classification": "feature", "scope_reason": "a request"}
+        self.assertEqual(hist.cli_append([self.path(), json.dumps(base)]), 0)
+        for wrong in ({"classification": "feature_request"}, {"status": "maybe"}, {"confidence": 2},
+                      {"lessons": "one string"}, {"scope_reason": ""}, {"status": "not_reproduced"}):
+            err = io.StringIO()
+            with mock.patch("sys.stderr", err):
+                self.assertEqual(hist.cli_append([self.path(), json.dumps({**base, **wrong})]), 1, wrong)
+            self.assertIn("references/record.schema.json", err.getvalue())
+        self.assertEqual(len(hist.read(self.path())), 1)
+        self.assertIn("classification must be one of bug, crash", "; ".join(
+            hist.claude_record_problems({**base, "classification": "gui"})))
+        self.assertEqual(hist.claude_record_problems(dict(base, status="error", extra="kept")), [])
 
     def test_cli_refuses_a_symlink_out_of_the_data_folder(self):
         os.makedirs(os.path.dirname(self.path()))
