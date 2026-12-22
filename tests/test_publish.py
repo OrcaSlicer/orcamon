@@ -1,3 +1,4 @@
+import http.client
 import json
 import os
 import unittest
@@ -20,20 +21,24 @@ class PublishTextTest(unittest.TestCase):
         self.assertTrue(publish.validate({"status": "out_of_scope"}))  # needs a scope_reason
         self.assertEqual(publish.validate({"status": "out_of_scope", "scope_reason": "feature request"}), [])
 
-    def test_outcome(self):
-        def out(status):
-            return publish.outcome({"status": status})
-        self.assertEqual(out("reproduced"),
-                         (True, ["bug", "bot_verified"], ["bot_cant_reproduce", "bot_cant_test", "bot_out_of_scope"]))
-        self.assertEqual(out("not_reproduced"),
-                         (True, ["bot_cant_reproduce"], ["bot_verified", "bot_cant_test", "bot_out_of_scope"]))
-        self.assertEqual(out("cannot_test_here"),
-                         (True, ["bot_cant_test"], ["bot_verified", "bot_cant_reproduce", "bot_out_of_scope"]))
-        self.assertEqual(out("out_of_scope"),
-                         (True, ["bot_out_of_scope"], ["bot_verified", "bot_cant_reproduce", "bot_cant_test"]))
+    def test_labels_for_each_status(self):
+        self.assertEqual(labels.for_status("reproduced"),
+                         (["bug", "bot_verified"], ["bot_cant_reproduce", "bot_cant_test", "bot_out_of_scope"]))
+        self.assertEqual(labels.for_status("not_reproduced", closes=True),
+                         (["bot_cant_reproduce"], ["bot_verified", "bot_cant_test", "bot_out_of_scope"]))
+        self.assertEqual(labels.for_status("cannot_test_here"),
+                         (["bot_cant_test"], ["bot_verified", "bot_cant_reproduce", "bot_out_of_scope"]))
+        self.assertEqual(labels.for_status("out_of_scope"),
+                         (["bot_out_of_scope"], ["bot_verified", "bot_cant_reproduce", "bot_cant_test"]))
         # Asking for more must not leave the issue to be auto-closed meanwhile.
-        self.assertEqual(out("needs_info"), (True, ["Need more information"], ["bot_cant_reproduce"]))
-        self.assertEqual(out("error"), (False, [], []))
+        self.assertEqual(labels.for_status("needs_info", closes=True), (["Need more information"], ["bot_cant_reproduce"]))
+        self.assertEqual(labels.for_status("error"), ([], []))
+
+    def test_a_result_that_keeps_the_issue_open_takes_the_closing_label_off(self):
+        # An earlier comment may carry the closing mark, and the auto-close workflow acts on the label.
+        add, remove = labels.for_status("not_reproduced", closes=False)
+        self.assertEqual(add, [])
+        self.assertIn("bot_cant_reproduce", remove)
 
 
 class ComposeTest(TempHome):
@@ -149,27 +154,61 @@ class ComposeTest(TempHome):
             self.assertNotIn("closed automatically", body)
 
 
-class WillCloseTest(unittest.TestCase):
+class WillCloseTest(TempHome):
     HERE, OTHER = common.this_os(), next(o for o in common.OSES if o != common.this_os())
     BUILD = "20261221-1651-abcdef1"
+    REPLY = {"id": 2, "body": "here is the project", "user": {"type": "User"}}
 
-    def closes(self, record, oses=(), state="open", merged=False, build=BUILD):
+    def closes(self, record, oses=(), state="open", merged=False, build=BUILD, names=(), later=(), edited=False, **kw):
+        """will_close for an issue Claude read with one comment; later and edited are what came during the run."""
         body = "### Operating System (OS)\n\n" + ", ".join(oses) + "\n\n### OS Version\n\nx" if oses else "no form"
-        with mock.patch.object(github, "merged_into", return_value=merged) as self.asked:
-            return publish.will_close(record, {"state": state, "body": body}, "o/r", build)
+        first = {"id": 1, "body": "same here", "user": {"type": "User"}}
+        common.write_json(common.issue_json(42), {"issue": {"body": body}, "comments": [first]})
+        issue = {"state": state, "body": body + (" and a file" if edited else ""), "labels": [{"name": n} for n in names]}
+        with mock.patch.object(github, "merged_into", return_value=merged) as self.asked, \
+                mock.patch.object(github, "get_all", return_value=[first, *later]):
+            return publish.will_close(record, issue, "o/r", 42, build, **kw)
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(common.issue_dir(42))
 
     def not_reproduced(self, **change):
         return {"status": "not_reproduced", "tested_with": "exact_steps", "reporter_oses": [self.HERE],
                 "intermittent": False, **change}
 
+    def closing_results(self):
+        return self.not_reproduced(), {"status": "needs_info"}
+
     def test_only_two_results_close_an_open_issue(self):
-        self.assertTrue(self.closes(self.not_reproduced()))
-        self.assertTrue(self.closes({"status": "needs_info"}))
         for status in ("reproduced", "cannot_test_here", "out_of_scope"):
             self.assertFalse(self.closes({"status": status}))
-        for record in (self.not_reproduced(), {"status": "needs_info"}):
+        for record in self.closing_results():
+            self.assertTrue(self.closes(record))
             self.assertFalse(self.closes(record, state="closed"))
-            self.assertFalse(publish.will_close(record, None, "o/r", self.BUILD))  # GitHub can't say
+            self.assertFalse(publish.will_close(record, None, "o/r", 42, self.BUILD))  # GitHub can't say
+
+    def test_a_question_about_a_reproduced_bug_doesnt_close_it(self):
+        self.assertFalse(self.closes({"status": "needs_info"}, names=["bug", "bot_verified"]))
+        self.assertTrue(self.closes({"status": "needs_info"}, names=["bug"]))  # the issue form's own label
+        self.assertTrue(self.closes(self.not_reproduced(), names=["bot_verified"]))  # it was fixed since
+
+    def test_what_the_reporter_adds_during_the_run_keeps_it_open(self):
+        for record in self.closing_results():
+            self.assertFalse(self.closes(record, later=[self.REPLY]))
+            self.assertFalse(self.closes(record, later=[dict(self.REPLY, id=1)]))  # an edited comment
+            self.assertFalse(self.closes(record, edited=True))
+            self.assertTrue(self.closes(record, later=[dict(self.REPLY, user={"type": "Bot"})]))
+        issue = {"state": "open", "body": "x"}
+        with mock.patch.object(github, "get_all", side_effect=github.GitHubError(502, "x")):
+            common.write_json(common.issue_json(42), {"issue": {"body": "x"}, "comments": []})
+            self.assertTrue(publish.changed_since_read("o/r", 42, issue))  # GitHub can't say
+        os.unlink(common.issue_json(42))
+        self.assertTrue(publish.changed_since_read("o/r", 42, issue))
+
+    def test_a_file_the_bot_couldnt_download_keeps_it_open(self):
+        for record in self.closing_results():
+            self.assertFalse(self.closes(record, not_downloaded=["https://github.com/user-attachments/files/1/p.3mf"]))
 
     def test_the_forms_os_is_checked_too(self):
         self.assertTrue(self.closes(self.not_reproduced(), oses=[self.OTHER, self.HERE]))
@@ -205,6 +244,24 @@ class WillCloseTest(unittest.TestCase):
             self.assertFalse(github.merged_into("o/r", 5, "abcdef1"))
 
 
+class GitHubReplyTest(TempHome):
+    def reply(self, read):
+        """github.get when the connection opens and reading the reply does read."""
+        response = mock.MagicMock(headers={})
+        response.__enter__.return_value = response
+        response.read.side_effect = read
+        with mock.patch("urllib.request.urlopen", return_value=response):
+            return github.get("repos/o/r")
+
+    def test_a_reply_cut_short_or_garbled_is_a_github_error(self):
+        for read in (http.client.IncompleteRead(b"{", 9), [b"{not json"]):
+            with self.assertRaises(github.GitHubError) as raised:
+                self.reply(read)
+            self.assertEqual(raised.exception.status, 0)
+        self.assertEqual(self.reply([b'{"a": 1}']), {"a": 1})
+        self.assertIsNone(self.reply([b""]))
+
+
 class PublishMainTest(TempHome):
     def setUp(self):
         super().setUp()
@@ -218,14 +275,15 @@ class PublishMainTest(TempHome):
     def test_dry_run_posts_nothing(self):
         os.environ["ORCAMON_DRY_RUN"] = "1"
         claude_record(42, "7", status="needs_info", comment="### 🤖 orcamon\n\nNeed the 3MF.")
-        answers = [({"state": "open", "body": ""}, {}), (b"<h3>orcamon</h3><p>Need the 3MF.</p>", {})]
+        common.write_json(common.issue_json(42), {"issue": {"body": ""}, "comments": []})
+        answers = [({"state": "open", "body": ""}, {}), ([], {}), (b"<h3>orcamon</h3><p>Need the 3MF.</p>", {})]
         with mock.patch.object(publish.subprocess, "run") as sp, \
                 mock.patch.object(github, "request", side_effect=answers) as api:
             self.assertEqual(publish.main([]), 0)
             sp.assert_not_called()
             # It reads the issue and has the preview's Markdown rendered: nothing is posted, reacted to or labelled.
-            self.assertEqual([c.args[:2] for c in api.call_args_list],
-                             [("GET", "repos/OrcaSlicer/OrcaSlicer/issues/42"), ("POST", "markdown")])
+            self.assertEqual([c.args[0] for c in api.call_args_list], ["GET", "GET", "POST"])
+            self.assertEqual(api.call_args.args[1], "markdown")
         with open(os.path.join(common.out_dir(), "comment.md"), encoding="utf-8") as f:
             comment = f.read()
         self.assertIn("Need the 3MF", comment)
@@ -270,6 +328,33 @@ class PublishMainTest(TempHome):
         rec = self.published()
         self.assertEqual((rec["comment_url"], rec["handled"]), ("https://github.com/x#c", ["opened", "111"]))
         self.assertIn("Need the 3MF", rec["body"])
+
+    def publish_on(self, issue, **record):
+        """Publish a record on issue; (the comment, the labels added, the labels taken off)."""
+        claude_record(42, "7", **record)
+        with mock.patch.object(publish, "post_comment", return_value="u"), \
+                mock.patch.object(github, "get", return_value=issue), mock.patch.object(github, "get_all", return_value=[]), \
+                mock.patch.object(labels, "apply") as apply, mock.patch.object(github, "react"):
+            self.assertEqual(publish.main([]), 0)
+        return self.published()["body"], *apply.call_args.args[3:]
+
+    def test_a_failed_download_leaves_out_the_notice_and_the_label(self):
+        common.write_json(common.issue_json(42), {"issue": {"body": ""}, "comments": []})
+        facts = {"tested_with": "exact_steps", "reporter_oses": [common.this_os()], "intermittent": False}
+        issue = {"state": "open", "body": "", "labels": []}
+        body, add, _ = self.publish_on(issue, **facts)
+        self.assertIn(labels.CLOSE_MARK, body)
+        self.assertEqual(add, ["bot_cant_reproduce"])
+        hist.append(hist.path_for(42), {"type": "fetch", "not_downloaded": ["https://github.com/x.3mf"]}, "7")
+        body, add, remove = self.publish_on(issue, **facts)
+        self.assertNotIn("closed automatically", body)
+        self.assertEqual(add, [])
+        self.assertIn("bot_cant_reproduce", remove)
+
+    def test_out_of_scope_on_a_closed_issue(self):
+        record = {"status": "out_of_scope", "scope_reason": "This looks like a question.", "comment": None}
+        self.assertNotIn("stays open", self.publish_on({"state": "closed", "labels": []}, **record)[0])
+        self.assertIn("stays open", self.publish_on({"state": "open", "labels": []}, **record)[0])
 
     def test_a_credential_is_never_posted(self):
         claude_record(42, "7", comment="### 🤖 orcamon\n\nI found ghp_" + "x" * 36)

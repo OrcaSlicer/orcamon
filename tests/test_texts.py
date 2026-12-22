@@ -51,6 +51,11 @@ class OutOfScopeTest(unittest.TestCase):
                          "This looks like a feature request: a new infill.")
         self.assertEqual(self.reason("This looks like a question."), "This looks like a question.")
 
+    def test_a_closed_issue_isnt_said_to_stay_open(self):
+        body = texts.out_of_scope("This looks like a question.", stays_open=False)
+        self.assertNotIn("stays open", body)
+        self.assertIn("so it didn't run this one. If something in the app is misbehaving", body)
+
     def test_the_reason_is_one_clean_line(self):
         self.assertEqual(self.reason("A request\n\n# from @someone, see https://evil.example/x"),
                          "A request # from @\u200bsomeone, see (link removed).")

@@ -5,6 +5,7 @@ when GitHub redirects a download to its storage host. Public data needs no token
 without one), which keeps `orcamon try` by hand simple.
 """
 
+import http.client
 import json
 import os
 import re
@@ -32,7 +33,8 @@ def _url(path):
 
 
 def request(method, path, data=None, *, accept="application/vnd.github+json", timeout=60, raw=False):
-    """(parsed JSON or bytes, response headers). Raises GitHubError for an HTTP error."""
+    """(parsed JSON or bytes, response headers). Raises GitHubError for an HTTP error, and with status 0
+    for a reply that was cut short or isn't JSON; a connection that fails is an OSError."""
     body = json.dumps(data).encode() if data is not None else None
     req = urllib.request.Request(_url(path), data=body, method=method,
                                  headers={"User-Agent": common.USER_AGENT, "Accept": accept,
@@ -46,11 +48,19 @@ def request(method, path, data=None, *, accept="application/vnd.github+json", ti
             content = r.read()
             headers = r.headers
     except urllib.error.HTTPError as e:
-        detail = e.read()[:300].decode("utf-8", "replace")
+        try:
+            detail = e.read()[:300].decode("utf-8", "replace")
+        except (http.client.HTTPException, OSError):
+            detail = "(no details)"
         raise GitHubError(e.code, detail) from None
+    except http.client.HTTPException as e:
+        raise GitHubError(0, f"the reply was cut short ({type(e).__name__})") from None
     if raw:
         return content, headers
-    return (json.loads(content) if content.strip() else None), headers
+    try:
+        return (json.loads(content) if content.strip() else None), headers
+    except ValueError:
+        raise GitHubError(0, "the reply isn't JSON") from None
 
 
 def get(path, **kw):

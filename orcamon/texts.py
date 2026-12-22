@@ -46,18 +46,19 @@ def leaks(text):
 
 # ---- the bot's own texts -------------------------------------------------------------------------
 
-def out_of_scope(reason):
+def out_of_scope(reason, stays_open=True):
     """The comment on an issue that isn't an app bug: why, in the one sentence Haiku or Claude gave, and
-    what the reporter can do if it is one after all."""
+    what the reporter can do if it is one after all. stays_open: false on an issue that is closed."""
     reason = clean_text(textwrap.shorten(str(reason or ""), MAX_REASON, placeholder="…"))
     if not reason or leaks(reason):
         reason = "This doesn't look like a bug in the OrcaSlicer app."
     if reason[-1] not in ".!?…":
         reason += "."
     return (f"{labels.RESULT_MARK}\n### 🤖 orcamon: not a bug the bot can test\n\n{reason}\n\n"
-            "The bot only tests bugs in the OrcaSlicer app, so it didn't run this one. The issue stays open for the "
-            "maintainers. If something in the app is misbehaving, reply with what goes wrong, and a maintainer can "
-            "run the bot again.")
+            "The bot only tests bugs in the OrcaSlicer app, so it didn't run this one. "
+            + ("The issue stays open for the maintainers. " if stays_open else "") +
+            "If something in the app is misbehaving, reply with what goes wrong, and a maintainer can run the bot "
+            "again.")
 
 
 def ending(status, closes):

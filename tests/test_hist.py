@@ -6,7 +6,7 @@ from unittest import mock
 
 from helpers import TempHome
 
-from orcamon import common, hist
+from orcamon import common, github, hist
 
 
 class HistTest(TempHome):
@@ -105,6 +105,27 @@ class HistTest(TempHome):
         self.assertEqual(problems(fixed_by=5, tested_with="stand_in", reporter_oses=[other]), "")
         self.assertIn("only shows sometimes", problems(fixed_by=5, intermittent=True))
         self.assertIn("missing_info", problems(fixed_by=5, missing_info=["x"]))
+
+    def test_cli_refuses_a_fix_github_doesnt_confirm(self):
+        os.environ["ORCAMON_BUILD"] = "20261221-1651-abcdef1"
+        rec = json.dumps({"type": "claude", "status": "not_reproduced", "classification": "bug", "summary": "s",
+                          "comment": "Fixed by #5.", "tested_with": "stand_in", "reporter_oses": ["Windows"],
+                          "intermittent": False, "fixed_by": 5})
+        err = io.StringIO()
+        with mock.patch.object(github, "merged_into", return_value=False), mock.patch("sys.stderr", err):
+            self.assertEqual(hist.cli_append([self.path(), rec]), 1)
+        self.assertIn("#5 is merged and in this run's build: leave fixed_by out", err.getvalue())
+        with mock.patch.object(github, "merged_into", return_value=True) as asked:
+            self.assertEqual(hist.cli_append([self.path(), rec]), 0)
+        asked.assert_called_once_with("OrcaSlicer/OrcaSlicer", 5, "abcdef1")
+        self.assertEqual(len(hist.read(self.path())), 1)
+
+    def test_a_bug_that_comes_and_goes_has_a_status_without_a_question(self):
+        rec = {"type": "claude", "classification": "crash", "summary": "s", "comment": "c"}
+        refused = hist.claude_record_problems(dict(rec, status="not_reproduced", tested_with="reporter_files",
+                                                   reporter_oses=[common.this_os()], intermittent=True))
+        self.assertIn("or cannot_test_here when the report has all of that already", refused[0])
+        self.assertEqual(hist.claude_record_problems(dict(rec, status="cannot_test_here", scope_reason="a race")), [])
 
     def test_cli_refuses_a_symlink_out_of_the_data_folder(self):
         os.makedirs(os.path.dirname(self.path()))
