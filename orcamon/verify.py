@@ -13,6 +13,8 @@ import sys
 
 from . import app, common, guard
 
+ENCODE_TIMEOUT_S = 600
+
 
 def classify(replay, result):
     """(outcome, detail): verified, passed (the bug didn't show), broken (failed elsewhere) or error."""
@@ -20,8 +22,7 @@ def classify(replay, result):
         return "error", "the replay produced no result"
     if result.get("passed"):
         return "passed", "every step passed: the bug did not show"
-    steps = replay.get("steps") or []
-    last = len(steps) - 1
+    last = len(replay.get("steps") or [])  # OrcaSlicer counts steps from 1
     failed = result.get("failed_step")
     step = next((s for s in result.get("steps") or [] if s.get("index") == failed), {})
     kind = (step.get("reason") or {}).get("kind")
@@ -44,6 +45,18 @@ def _json_prefix(text):
         return None
 
 
+def finish_recording(build, env):
+    """Stop the recording and wait for its MP4. recording_stop replies while the MP4 is still being encoded, as
+    a job under "encode", and stopping OrcaSlicer would cut that short."""
+    _, stdout, _ = _harness(build, ["call", "recording_stop", '{"silent": true}'], env, 120)
+    job = ((_json_prefix(stdout) or {}).get("encode") or {}).get("job")
+    if not job:
+        common.log("verify: the recording was not encoded")
+        return
+    wait = {"for": "job", "job": job, "timeout_s": 45}  # --wait asks again until the job ends
+    _harness(build, ["call", "app_wait", json.dumps(wait), "--wait"], env, ENCODE_TIMEOUT_S)
+
+
 def run(rdir, build, mark):
     """Verify the replay in rdir/replay.json with build (a builds.Build); returns the outcome for the
     history. The recording (repro.mp4) and the final screenshot (verify-final.png) are left in rdir."""
@@ -63,6 +76,9 @@ def run(rdir, build, mark):
     os.makedirs(datadir)
     env = dict(app.app_env(os.path.join(orca, "verify-session.json")), ORCAMON_MARK=mark)
     video = os.path.join(rdir, "repro.mp4")
+    for path in (video, os.path.join(rdir, "verify-final.png")):  # only this check's own, never one Claude left
+        if os.path.lexists(path):
+            os.unlink(path)
     try:
         rc, _, err = _harness(build, app.launch_args(build, datadir, app.free_port()), env, 300)
         if rc != 0:
@@ -74,13 +90,17 @@ def run(rdir, build, mark):
         _harness(build, ["call", "recording_start", json.dumps(rec)], env, 60)
         rc, stdout, _ = _harness(build, ["run-replay", replay_path, "--out", os.path.join(rdir, "verify")], env, 1200)
         result = _json_prefix(stdout)
-        _harness(build, ["call", "recording_stop", '{"silent": true}', "--wait"], env, 600)
-        _harness(build, ["screenshot", os.path.join(rdir, "verify-final.png"), "--target", "main"], env, 60)
         outcome, detail = classify(replay, result)
         out.update(outcome=outcome, detail=detail, verified=outcome == "verified",
                    failed_step=(result or {}).get("failed_step"), steps=len(replay.get("steps") or []))
+        finish_recording(build, env)
+        _harness(build, ["screenshot", os.path.join(rdir, "verify-final.png"), "--target", "main"], env, 60)
     except subprocess.TimeoutExpired as e:
-        out.update(outcome="error", detail=f"timed out: {' '.join(map(str, e.cmd[3:5]))}")
+        what = f"timed out: {' '.join(map(str, e.cmd[5:7]))}"
+        if "outcome" in out:  # the verdict stands without its recording or screenshot
+            common.log(f"verify: {what}")
+        else:
+            out.update(outcome="error", detail=what)
     finally:
         try:
             _harness(build, ["stop"], env, 90)

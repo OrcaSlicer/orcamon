@@ -1,4 +1,4 @@
-"""Stand-ins for Claude Code, runnable on every OS."""
+"""Stand-ins for Claude Code, Chrome and OrcaSlicer's MCP harness, runnable on every OS."""
 
 import os
 import sys
@@ -65,6 +65,39 @@ for a in args:
         sys.exit(0)
 with open(env["FAKE_PAGE"], "rb") as page:
     sys.stdout.buffer.write(page.read())
+'''
+
+
+# orca_mcp.py as verify uses it, with OrcaSlicer's replies: steps count from 1, and recording_stop returns
+# while the MP4 is still being encoded, which `app_wait` on its job waits for and `stop` cuts short.
+FAKE_HARNESS = r'''
+import json, os, sys, time
+cmd, rest = sys.argv[1], sys.argv[2:]
+state = os.environ["ORCA_MCP_SESSION"] + ".recording"
+if cmd == "run-replay":
+    with open(rest[0], encoding="utf-8") as f:
+        steps = json.load(f)["steps"]
+    print(json.dumps({"passed": False, "failed_step": len(steps), "steps": [
+        {"index": i, "tool": s["tool"], "ok": i < len(steps), "reason": {"kind": "expect"} if i == len(steps) else None}
+        for i, s in enumerate(steps, 1)]}))
+elif cmd == "stop" and os.path.exists(state):
+    os.unlink(state)
+elif cmd == "call":
+    args = json.loads(rest[1])
+    if rest[0] == "recording_start":
+        with open(state, "w", encoding="utf-8") as f:
+            f.write(args["save_path"])
+        print(json.dumps({"path": args["save_path"]}))
+    elif rest[0] == "recording_stop":
+        print(json.dumps({"seconds": 2.0, "encode": {"status": "running", "job": "j7", "tool": "recording_encode"}}))
+    elif rest[0] == "app_wait" and args.get("for") == "job" and args.get("job") == "j7" and "--wait" in rest:
+        if os.environ.get("FAKE_ENCODE_HANGS"):
+            time.sleep(30)
+        with open(state, encoding="utf-8") as f:
+            mkv = f.read()
+        with open(os.path.splitext(mkv)[0] + ".mp4", "w") as f:
+            f.write("mp4")
+        print(json.dumps({"path": f.name}))
 '''
 
 
