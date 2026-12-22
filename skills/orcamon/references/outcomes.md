@@ -4,13 +4,15 @@ The bot's publish step posts after your session, from your record in the history
 
 | `status` | Comment | Labels |
 |---|---|---|
-| `out_of_scope` | exactly "Orca bot: not orcamon's business" (your comment is not used) | none |
-| `cannot_test_here` | your comment: which platform or hardware it needs | none |
+| `out_of_scope` | exactly "Orca bot: not orcamon's business" (your comment is not used) | `bot_out_of_scope` |
+| `cannot_test_here` | your comment: which platform or hardware it needs | `bot_cant_test` |
 | `needs_info` | your comment: what you tried, exactly what's missing, and that a maintainer will rerun the bot once it's added | `Need more information` |
-| `reproduced`, and the bot's replay check fails at the last step | your comment, the replay, the recording | `bug`, `bot verified` |
-| `reproduced`, replay check not confirming (or the guard refused the replay) | your comment, with a note that it isn't verified | none |
-| `not_reproduced` | your comment: the build and what you tried | none (`bot verified` comes off, if an earlier run set it) |
+| `reproduced` | your comment; the replay and its recording only when the bot's replay check fails exactly at the last step | `bug`, `bot_verified` |
+| `not_reproduced` | your comment: the build and what you tried, then a notice the bot adds: the issue closes in 3 days unless the reporter 👎s the comment or someone replies | `bot_cant_reproduce` |
 | `error` (you could not do the job) | nothing; say why in your hist record | none |
+
+The `bot_` labels show the latest run's verdict: each run takes the others off. `bug` and `Need more
+information` belong to the maintainers, so the bot never takes them off.
 
 The bot removes `@` mentions and links to sites other than OrcaSlicer's GitHub from your text, and adds
 a footer naming the build, the OS and the requests the run handled.

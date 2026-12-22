@@ -8,7 +8,7 @@ from unittest import mock
 
 from helpers import TempHome
 
-from orcamon import common, conversation, gate, github, hist, pending
+from orcamon import common, conversation, gate, github, hist, labels, pending
 
 FORM = """### Is there an existing issue for this problem?
 
@@ -122,9 +122,11 @@ class GateTest(TempHome):
         self.outputs()
         self.event("issues", {"action": "opened", "issue": self.ISSUE})
         with mock.patch.object(gate, "ask_haiku", return_value=(False, "a question")), \
-                mock.patch.object(github, "comment") as comment:
+                mock.patch.object(github, "comment") as comment, \
+                mock.patch.object(labels, "apply") as apply:
             self.assertEqual(gate.main([]), 0)
         comment.assert_called_once_with("OrcaSlicer/OrcaSlicer", 7, "Orca bot: not orcamon's business")
+        apply.assert_called_once_with("OrcaSlicer/OrcaSlicer", 7, [], ["bot_out_of_scope"], [])
         self.assertEqual(self.read_outputs()["run"], "false")
 
 

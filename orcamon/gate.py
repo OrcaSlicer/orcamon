@@ -2,8 +2,8 @@
 
 - A new issue: skipped quietly when it's a pull request, a bot's, locked or already closed. Otherwise
   Haiku, with no tools, reads it and says whether it may be an app bug. When it says no, the gate posts
-  "Orca bot: not orcamon's business", so the reporter knows the bot saw it; a maintainer who
-  disagrees comments `/bot orcamon`.
+  "Orca bot: not orcamon's business" and labels the issue bot_out_of_scope, so the reporter knows the
+  bot saw it; a maintainer who disagrees comments `/bot orcamon`.
 - `/bot orcamon …`: from someone with write access or above (ORCAMON_ALLOW_TRIAGE=1 lets the triage
   role in too), checked through the API. The gate reacts 👀; no Haiku.
 - workflow_dispatch with an issue number: a maintainer starting a run from the Actions page.
@@ -20,7 +20,7 @@ import re
 import subprocess
 import tempfile
 
-from . import common, github, tools
+from . import common, github, labels, tools
 
 BOT_COMMAND = re.compile(r"^\s*/bot\s+orcamon\b", re.I)
 OUT_OF_SCOPE_TEXT = "Orca bot: not orcamon's business"
@@ -182,9 +182,11 @@ def main(argv=None):
         github.react(repo, d["react"], "eyes")
     if d["post"]:
         if common.dry_run():
-            common.log(f"dry run: would post {d['post']!r}")
+            common.log(f"dry run: would post {d['post']!r} and add the label {labels.OUT_OF_SCOPE}")
         else:
             github.comment(repo, number, d["post"])
+            current = [lbl.get("name") for lbl in (payload.get("issue") or {}).get("labels") or []]
+            labels.apply(repo, number, current, [labels.OUT_OF_SCOPE], [])
     common.set_output("run", "true" if d["run"] else "false")
     common.set_output("os", d["os"] or "Linux")
     common.log(f"#{number}: {'run on ' + d['os'] if d['run'] else 'no run'} ({d['reason']})")

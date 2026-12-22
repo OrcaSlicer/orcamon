@@ -176,11 +176,15 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
    exactly at its last step.
 2. Check it: `orcamon-app launch --fresh`, then `orcamon-app run-replay <abs work dir>/replay.json --out
    <abs work dir>/check`. It must fail at the last step with `reason.kind` `expect`. Fix it until it does.
+   The replay is optional: if no `expect` can assert the bug, or it still won't fail there after a few
+   tries, delete `replay.json` and say why in your record's `summary`. The screenshots and your account
+   of what you saw are the evidence.
 3. Screenshots of the bug state into the work dir (`window_screenshot` with `save_path`), named so a
    reader knows what they show, for example `preview-layer-42.png`.
 
-The bot then runs the replay once more in a fresh app, records it, and marks the issue
-`bot verified` only if it fails exactly at that last step. Files at the top of your work dir can be
+The bot then runs the replay once more in a fresh app and records it. It posts the replay and the
+recording only if the replay fails exactly at that last step; a reproduced issue is labelled `bug` and
+`bot_verified` either way. Files at the top of your work dir can be
 attached to the comment; put bulky or throwaway files (exports, G-code, unpacked copies) in a
 subfolder, which is not kept.
 

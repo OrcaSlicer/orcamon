@@ -23,17 +23,10 @@ import re
 import shutil
 import subprocess
 
-from . import common, conversation, github, hist, prepare, report
+from . import common, conversation, github, hist, labels, prepare, report
 
 STATUSES = ("out_of_scope", "cannot_test_here", "needs_info", "reproduced", "not_reproduced", "error")
 OUT_OF_SCOPE_TEXT = "Orca bot: not orcamon's business"
-# The labels the bot sets. "bot verified" is the bot's own, and comes off when a later run no longer
-# confirms the bug; the others are the repository's, so the bot adds them and never takes them off.
-LABELS = {
-    "bug": None,
-    "bot verified": ("0e8a16", "orcamon reproduced this on a nightly and its replay check confirmed it"),
-    "Need more information": None,
-}
 ATTACH_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov", ".webm")
 ALLOWED_LINK = re.compile(r"^https://github\.com/(OrcaSlicer/|user-attachments/)")
 MAX_BODY = 60_000
@@ -82,18 +75,22 @@ def local_refs(body, edir, run):
     return kept, dropped
 
 
-def outcome(result, verified):
-    """(post a comment?, labels to add, labels to take off) for a result."""
-    status = result["status"]
-    if status == "error":
+def outcome(result):
+    """(post a comment?, labels to add, labels to take off) for a result. A reproduction is labelled
+    whether or not the replay check confirms it: the screenshots and Claude's account are the evidence,
+    and the replay is a bonus."""
+    if result["status"] == "error":
         return False, [], []
-    if status == "reproduced":
-        return True, (["bug", "bot verified"] if verified else []), ([] if verified else ["bot verified"])
-    if status == "needs_info":
-        return True, ["Need more information"], []
-    if status in ("not_reproduced", "cannot_test_here"):
-        return True, [], ["bot verified"]
-    return True, [], []
+    return (True,) + labels.for_status(result["status"])
+
+
+def close_notice():
+    """The end of a not-reproduced comment: the issue closes unless someone objects. The mark is what
+    OrcaSlicer's auto-close workflow looks for."""
+    return (f"{labels.CLOSE_MARK}\nThis issue will be closed automatically in {labels.CLOSE_DAYS} days.\n\n"
+            "- If you agree, 👍 this comment.\n"
+            "- To keep it open, 👎 this comment or reply, ideally with a project file or the steps that show "
+            "the problem.")
 
 
 def leaks(text):
@@ -143,11 +140,10 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
         body = re.sub(r"!?\[[^\]]*\]\(\./" + re.escape(name) + r"\)\n?", "", body)
     for name in kept:
         body = body.replace(f"](./{name})", f"](./{run}-{name})")
-    if status == "reproduced" and not (verify or {}).get("verified"):
-        detail = (verify or {}).get("detail") or "no replay to check"
-        body = (f"> Reproduced by the bot, but its independent replay check did not confirm it ({detail}), "
-                f"so it is not marked verified.\n\n") + body
-    replay = published_replay(os.path.join(edir, f"{run}-replay.json"), idir) if status == "reproduced" else None
+    # The replay and its recording are posted only when the check confirms them: one that doesn't show
+    # the bug would mislead whoever runs or watches it.
+    confirmed = status == "reproduced" and bool((verify or {}).get("verified"))
+    replay = published_replay(os.path.join(edir, f"{run}-replay.json"), idir) if confirmed else None
     block = ""
     if replay and len(replay) < 30_000:
         block = ("<details><summary>replay.json (Action Replay, or <code>orca-slicer --run replay.json</code>; "
@@ -159,37 +155,17 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
         handled = f"handled: {'request' if len(commands) == 1 else 'requests'} {links} · "
     footer = (f"<sub>orcamon · {build or 'nightly'} · {common.this_os()} {common.this_arch()} · {handled}"
               f"maintainers can rerun it with <code>/bot orcamon &lt;instructions&gt;</code></sub>")
-    body = body[:MAX_BODY - 1500] + "\n\n" + footer
+    notice = "\n\n" + close_notice() if status == "not_reproduced" else ""
+    body = body[:MAX_BODY - 2000] + notice + "\n\n" + footer
     attachments = [os.path.join(edir, f"{run}-{n}") for n in dict.fromkeys(kept)]
     video = os.path.join(edir, f"{run}-repro.mp4")
-    if status == "reproduced" and os.path.isfile(video):
+    if confirmed and os.path.isfile(video):
         body += "\n\n**Recording** of the replay in a fresh OrcaSlicer:\n"  # gh appends the video after this
         attachments.append(video)
     return body, attachments
 
 
 # ---- GitHub --------------------------------------------------------------------------------------
-
-def ensure_label(repo, name):
-    spec = LABELS.get(name)
-    if not spec or github.get_optional(f"repos/{repo}/labels/{github.quote(name)}"):
-        return
-    try:
-        github.post(f"repos/{repo}/labels", {"name": name, "color": spec[0], "description": spec[1]})
-    except github.GitHubError as e:
-        if e.status != 422:  # 422: it was created meanwhile
-            raise
-
-
-def set_labels(repo, number, current, add, remove):
-    for name in remove:
-        if name in current and name not in add:
-            github.remove_label(repo, number, name)
-    add = [n for n in add if n not in current]
-    for name in add:
-        ensure_label(repo, name)
-    github.add_labels(repo, number, add)
-
 
 def post_comment(gh, repo, number, body_file, attachments):
     """Post with gh, which uploads the attachments; the comment's URL. If GitHub refuses the attachments,
@@ -267,7 +243,7 @@ def publish(number, run, repo, dry, result=None):
         react("-1")
         return 1
     verify = hist.last(records, "verify", run) or {}
-    post, add, remove = outcome(record, bool(verify.get("verified")))
+    post, add, remove = outcome(record)
     if not post:
         result["note"] = "Nothing to post"
         common.log(f"status {record['status']}: nothing to post")
@@ -298,7 +274,7 @@ def publish(number, run, repo, dry, result=None):
     try:
         url = post_comment(os.environ.get("ORCAMON_GH") or "gh", repo, number, body_file, attachments)
         current = [lbl["name"] for lbl in github.get(f"repos/{repo}/issues/{number}").get("labels", [])]
-        set_labels(repo, number, current, add, remove)
+        labels.apply(repo, number, current, add, remove)
     except (github.GitHubError, OSError) as e:
         result["note"] = "Posting failed; the publish step's log says why"
         common.log(f"posting failed: {str(e)[:300]}")

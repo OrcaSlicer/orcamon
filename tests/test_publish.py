@@ -6,7 +6,7 @@ from unittest import mock
 from fakes import FAKE_HARNESS
 from helpers import TempHome, claude_record, make_build
 
-from orcamon import builds, common, github, hist, prepare, publish, report, verify
+from orcamon import builds, common, github, hist, labels, prepare, publish, report, verify
 
 
 class PublishTextTest(unittest.TestCase):
@@ -20,12 +20,19 @@ class PublishTextTest(unittest.TestCase):
         self.assertEqual(publish.validate({"status": "out_of_scope", "scope_reason": "feature request"}), [])
 
     def test_outcome(self):
-        self.assertEqual(publish.outcome({"status": "reproduced"}, True), (True, ["bug", "bot verified"], []))
-        self.assertEqual(publish.outcome({"status": "reproduced"}, False), (True, [], ["bot verified"]))
-        self.assertEqual(publish.outcome({"status": "not_reproduced"}, False), (True, [], ["bot verified"]))
-        self.assertEqual(publish.outcome({"status": "needs_info"}, False), (True, ["Need more information"], []))
-        self.assertEqual(publish.outcome({"status": "out_of_scope"}, False), (True, [], []))
-        self.assertEqual(publish.outcome({"status": "error"}, False), (False, [], []))
+        def out(status):
+            return publish.outcome({"status": status})
+        self.assertEqual(out("reproduced"),
+                         (True, ["bug", "bot_verified"], ["bot_cant_reproduce", "bot_cant_test", "bot_out_of_scope"]))
+        self.assertEqual(out("not_reproduced"),
+                         (True, ["bot_cant_reproduce"], ["bot_verified", "bot_cant_test", "bot_out_of_scope"]))
+        self.assertEqual(out("cannot_test_here"),
+                         (True, ["bot_cant_test"], ["bot_verified", "bot_cant_reproduce", "bot_out_of_scope"]))
+        self.assertEqual(out("out_of_scope"),
+                         (True, ["bot_out_of_scope"], ["bot_verified", "bot_cant_reproduce", "bot_cant_test"]))
+        # Asking for more must not leave the issue to be auto-closed meanwhile.
+        self.assertEqual(out("needs_info"), (True, ["Need more information"], ["bot_cant_reproduce"]))
+        self.assertEqual(out("error"), (False, [], []))
 
     def test_clean_text(self):
         text = ("Thanks @reporter, see [this](https://evil.example/x) and https://evil.example/y, "
@@ -80,11 +87,28 @@ class ComposeTest(TempHome):
         self.assertIn("[2](https://github.com/OrcaSlicer/OrcaSlicer/issues/42#issuecomment-222)", body)
         self.assertEqual(att, [os.path.join(self.edir, "7-bug.png"), os.path.join(self.edir, "7-repro.mp4")])
 
-    def test_unverified_reproduction_says_so(self):
-        body, _ = publish.compose({"status": "reproduced", "comment": "### 🤖 orcamon\n\nIt happens."},
-                                  {"verified": False, "detail": "step 2 failed"}, self.edir, self.idir, "7", None)
-        self.assertTrue(body.startswith("> Reproduced by the bot, but"))
-        self.assertIn("step 2 failed", body)
+    def test_an_unconfirmed_replay_is_left_out(self):
+        self.write(os.path.join(self.edir, "7-repro.mp4"), "mp4")
+        self.write(os.path.join(self.edir, "7-replay.json"), json.dumps({"steps": [{"tool": "slice"}]}))
+        body, att = publish.compose({"status": "reproduced", "comment": "### 🤖 orcamon\n\nIt happens.\n\n<!-- replay -->"},
+                                    {"verified": False, "detail": "step 2 failed"}, self.edir, self.idir, "7", None)
+        self.assertTrue(body.startswith("### 🤖 orcamon\n\nIt happens."))
+        self.assertNotIn("step 2 failed", body)
+        self.assertNotIn("<details>", body)
+        self.assertNotIn("<!-- replay -->", body)
+        self.assertNotIn("Recording", body)
+        self.assertEqual(att, [])
+
+    def test_not_reproduced_ends_with_the_close_notice(self):
+        body, _ = publish.compose({"status": "not_reproduced", "comment": "### 🤖 orcamon\n\nNo luck."},
+                                  {}, self.edir, self.idir, "7", None)
+        self.assertIn(labels.CLOSE_MARK, body)
+        self.assertIn("closed automatically in 3 days", body)
+        self.assertLess(body.index(labels.CLOSE_MARK), body.index("<sub>orcamon"))
+        for status in ("reproduced", "cannot_test_here", "needs_info"):
+            other, _ = publish.compose({"status": status, "comment": "### 🤖 orcamon\n\nx"},
+                                       {}, self.edir, self.idir, "7", None)
+            self.assertNotIn(labels.CLOSE_MARK, other)
 
 
 class PublishMainTest(TempHome):
@@ -137,13 +161,14 @@ class PublishMainTest(TempHome):
         issue = {"labels": [{"name": "bug"}]}
         with mock.patch.object(publish, "post_comment", return_value="https://github.com/x#c") as post, \
                 mock.patch.object(github, "get", return_value=issue), \
-                mock.patch.object(publish, "set_labels") as labels, \
+                mock.patch.object(labels, "apply") as apply, \
                 mock.patch.object(github, "react") as react:
             self.assertEqual(publish.main([]), 0)
         body_file = post.call_args[0][3]
         self.assertEqual(os.path.dirname(body_file), common.evidence_dir(42))  # where ./ references point
         self.assertFalse(os.path.exists(body_file))  # removed after posting: the history holds the text
-        labels.assert_called_once_with("OrcaSlicer/OrcaSlicer", 42, ["bug"], ["Need more information"], [])
+        apply.assert_called_once_with("OrcaSlicer/OrcaSlicer", 42, ["bug"], ["Need more information"],
+                                      ["bot_cant_reproduce"])
         react.assert_called_once_with("OrcaSlicer/OrcaSlicer", "111", "+1")
         rec = self.published()
         self.assertEqual((rec["comment_url"], rec["handled"]), ("https://github.com/x#c", ["opened", "111"]))
@@ -180,14 +205,23 @@ class PublishMainTest(TempHome):
         self.assertNotIn("7-s.png", body)
         self.assertIn("could not be attached", body)
 
-    def test_set_labels_takes_off_only_its_own(self):
+    def test_apply_takes_off_only_what_it_is_told(self):
         with mock.patch.object(github, "remove_label") as remove, mock.patch.object(github, "add_labels") as add, \
-                mock.patch.object(publish, "ensure_label"):
-            publish.set_labels("o/r", 1, ["bug", "bot verified", "Need more information"], [], ["bot verified"])
-            remove.assert_called_once_with("o/r", 1, "bot verified")
+                mock.patch.object(labels, "ensure"):
+            labels.apply("o/r", 1, ["bug", "bot_verified", "Need more information"], [], ["bot_verified"])
+            remove.assert_called_once_with("o/r", 1, "bot_verified")
             add.assert_called_once_with("o/r", 1, [])
-            publish.set_labels("o/r", 1, ["bug"], ["bug", "bot verified"], [])
-            add.assert_called_with("o/r", 1, ["bot verified"])
+            labels.apply("o/r", 1, ["bug"], ["bug", "bot_verified"], [])
+            add.assert_called_with("o/r", 1, ["bot_verified"])
+
+    def test_ensure_creates_only_the_bots_own_labels(self):
+        with mock.patch.object(github, "get_optional", return_value=None), \
+                mock.patch.object(github, "post") as post:
+            labels.ensure("o/r", "bug")
+            labels.ensure("o/r", "Need more information")
+            post.assert_not_called()
+            labels.ensure("o/r", "bot_cant_test")
+        self.assertEqual(post.call_args[0][1]["name"], "bot_cant_test")
 
 
 class VerifyClassifyTest(unittest.TestCase):

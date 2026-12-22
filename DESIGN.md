@@ -159,13 +159,22 @@ it can't be read with the bot's token: a `claude setup-token` login is inference
 
 | Result | Labels | Comment |
 |---|---|---|
-| Reproduced, and the bot's replay fails exactly at its last step | adds `bug`, `bot verified` | steps, screenshots, recording, replay |
-| Reproduced, not confirmed by the replay | removes `bot verified` | the same, marked unverified |
-| Needs information | adds `Need more information` | what's missing |
-| Not reproduced, can't test here | removes `bot verified` | what was tried; which OS it needs |
-| Not an app bug | none | "Orca bot: not orcamon's business" |
+| Reproduced | adds `bug`, `bot_verified` | steps and screenshots; the replay and its recording when the bot's replay fails exactly at its last step |
+| Needs information | adds `Need more information`, removes `bot_cant_reproduce` | what's missing |
+| Not reproduced | adds `bot_cant_reproduce` | what was tried, and that the issue closes in 3 days unless someone objects |
+| Can't test here | adds `bot_cant_test` | which OS or hardware it needs |
+| Not an app bug (Haiku's gate or Claude) | adds `bot_out_of_scope` | "Orca bot: not orcamon's business" |
 
-The bot never removes `bug` or `Need more information`: they are the maintainers' labels.
+A reproduction counts on Claude's screenshots and account alone; the replay is extra evidence, and a
+replay that doesn't show the bug isn't posted. The `bot_` labels show the latest run's verdict, so
+each run takes the others off. The bot never removes `bug` or `Need more information`: they are the
+maintainers' labels. The bot creates its own labels the first time it needs them.
+
+OrcaSlicer's daily auto-close workflow (`scripts/auto-close-issues.ts`, which also closes duplicates)
+closes an open issue labelled `bot_cant_reproduce` once the bot's latest not-reproduced comment is
+3 days old, unless the reporter reacted 👎 to it or a person commented after it. It finds the comment
+by the hidden mark `<!-- orcamon:not_reproduced -->` ([labels.py](orcamon/labels.py)). A maintainer's
+`/bot orcamon` rerun posts a new comment, which starts the 3 days again.
 
 ## Knowledge
 
