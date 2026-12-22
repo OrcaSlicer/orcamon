@@ -22,8 +22,9 @@ workflow would not keep that lock, because its jobs would be defined in orcamon'
 - **A new issue:** pull requests, bots' issues, locked and closed issues are skipped without a word.
   Otherwise Haiku reads the title, labels and body ([prompts/gate.md](prompts/gate.md)). It has no
   tools, no session and no GitHub token, and answers `{run, reason}`. When it says the issue isn't an
-  app bug, the gate posts "Orca bot: not orcamon's business", so the reporter knows the bot saw it. If
-  Haiku can't answer, the issue runs, and the triage decides.
+  app bug, the gate posts its reason ([texts.py](orcamon/texts.py)), so the reporter knows the bot saw
+  it, why it did nothing, and that a reply can bring it back. If Haiku can't answer, the issue runs, and
+  the triage decides.
 - **`/bot orcamon …`:** only at the start of a comment, from someone with write access or above (the
   triage role too with `ORCAMON_ALLOW_TRIAGE`), checked through the API. The gate reacts 👀.
 - **A run from the Actions page:** with "Check scope with Haiku first" ticked (the default), Haiku
@@ -171,22 +172,45 @@ it can't be read with the bot's token: a `claude setup-token` login is inference
 | Result | Labels | Comment |
 |---|---|---|
 | Reproduced | adds `bug`, `bot_verified` | steps and screenshots; the replay and its recording when the bot's replay fails exactly at its last step |
-| Needs information | adds `Need more information`, removes `bot_cant_reproduce` | what's missing |
+| Needs information | adds `Need more information`, removes `bot_cant_reproduce` | what's missing, and that the issue closes in 7 days without a reply |
 | Not reproduced | adds `bot_cant_reproduce` | what was tried, and that the issue closes in 3 days unless someone objects |
-| Can't test here | adds `bot_cant_test` | which OS or hardware it needs |
-| Not an app bug (Haiku's gate or Claude) | adds `bot_out_of_scope` | "Orca bot: not orcamon's business" |
+| Can't test here | adds `bot_cant_test` | which OS or hardware it needs, and what was tried here |
+| Not an app bug (Haiku's gate or Claude) | adds `bot_out_of_scope` | why, in one sentence, and that the issue stays open for the maintainers |
 
 A reproduction counts on Claude's screenshots and account alone; the replay is extra evidence, and a
 replay that doesn't show the bug isn't posted. The `bot_` labels show the latest run's verdict, so
 each run takes the others off. The bot never removes `bug` or `Need more information`: they are the
 maintainers' labels. The bot creates its own labels the first time it needs them.
 
+### When "could not reproduce" counts
+
+An issue closes on this verdict, so not seeing the bug isn't enough. The bot must have had all it takes:
+the reporter's own file or exact steps, a run on an OS the report is from, a bug that doesn't come and
+go, and nothing left to ask. Otherwise the result is `needs_info`, when the reporter can supply the next
+step, or `cannot_test_here`, when only another OS or hardware can settle it. A merged fix in the tested
+nightly stands in for the file and the OS, because then not seeing the bug is what's expected. Without
+that exception, a runner fleet with one OS could never settle a report from another.
+
+It is checked twice. Claude's record states the facts (`tested_with`, `reporter_oses`, `intermittent`,
+`fixed_by`), and `hist-append` refuses a `not_reproduced` record they contradict, saying why, so Claude
+picks another verdict. `publish` then decides on its own whether the issue may close: it compares the
+run's OS with the issue form's answer, and asks GitHub whether the fix is merged and in the build. If
+either doesn't hold, or GitHub can't say, the comment goes up without the closing notice.
+
+### Closing
+
 OrcaSlicer's daily auto-close workflow (`scripts/auto-close-issues.ts`, which also closes duplicates)
-closes an open issue labelled `bot_cant_reproduce` once the bot's latest not-reproduced comment is
-3 days old, unless the reporter reacted 👎 to it or a person commented after it. It finds the comment
-by the hidden mark `<!-- orcamon:not_reproduced -->` ([labels.py](orcamon/labels.py)). A maintainer's
-`/bot orcamon` rerun posts a new comment, which starts the 3 days again. On an issue that is closed
-already, the comment has no notice and no mark, so a later reopening isn't closed again by it.
+goes by the bot's latest result comment, which carries one hidden mark ([labels.py](orcamon/labels.py)):
+
+| Mark | The issue closes | What keeps it open |
+|---|---|---|
+| `<!-- orcamon:not_reproduced -->`, with the label `bot_cant_reproduce` | after 3 days | the reporter's 👎, or anyone's comment |
+| `<!-- orcamon:needs_info -->`, with the label `Need more information` | after 7 days | anyone's comment, or the reporter editing the issue |
+| `<!-- orcamon:result -->` | never | |
+
+Taking the label off keeps the issue open too. A maintainer's `/bot orcamon` rerun posts a new result,
+which replaces the one before. On an issue that is closed already, the comment has no notice and the
+mark that closes nothing, so a later reopening isn't closed again by it.
 
 ## Knowledge
 
@@ -214,8 +238,9 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   logins and keyring. Claude's commands run without Claude Code's sandbox, which keeps OrcaSlicer's
   headless screen and Chrome from starting, and a run has no one to approve a command outside it. Use
   an account without personal logins, as GitHub advises for any self-hosted runner.
-- **What posts:** links only to OrcaSlicer's GitHub, no @mentions, and nothing that looks like a
-  credential. Public logs carry status lines only: no issue text, transcripts or tokens. The run's
+- **What posts:** links only to OrcaSlicer's GitHub, no @mentions, none of the marks that close an
+  issue, and nothing that looks like a credential. Haiku's reason for turning an issue away goes through
+  the same checks. Public logs carry status lines only: no issue text, transcripts or tokens. The run's
   summary, public too, also shows the comment and Claude's summary of its run, both cleaned and checked
   as a posted comment is. A posted replay's models, projects and presets go in a zip, without a
   reporter's original, a file that names a post-processing script, or one holding anything like a

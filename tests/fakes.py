@@ -41,7 +41,8 @@ with open(os.path.join(rdir, "shot.png"), "w") as f:
 with open(os.path.join(rdir, "comment.md"), "w") as f:
     f.write("### hi\n\n![shot](./shot.png)\n")
 rec = {"type": "claude", "status": os.environ.get("FAKE_STATUS", "not_reproduced"), "classification": "bug",
-       "summary": "no", "comment_file": ".work/" + run + "/comment.md", "lessons": ["a lesson"]}
+       "summary": "no", "comment_file": ".work/" + run + "/comment.md", "lessons": ["a lesson"],
+       "tested_with": "reporter_files", "reporter_oses": [os.environ["ORCAMON_OS"]], "intermittent": False}
 subprocess.run([sys.executable, "-I", "-X", "utf8", os.environ["FAKE_MAIN"], "hist-append",
                 "hist_" + os.environ["ORCAMON_ISSUE"] + ".jsonl", json.dumps(rec)], check=True)
 '''

@@ -8,3 +8,4 @@ To reproduce it, the bot needs:
 <If a related issue looks like the same bug: "This looks like the same bug as #<n>.">
 
 Once it has been added, a maintainer will run the bot again.
+<Don't say the issue will be closed: the bot adds that notice after your comment.>

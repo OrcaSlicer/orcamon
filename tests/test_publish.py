@@ -7,7 +7,7 @@ from unittest import mock
 from fakes import FAKE_HARNESS
 from helpers import TempHome, claude_record, make_3mf, make_build
 
-from orcamon import app, builds, common, github, hist, labels, prepare, publish, report, verify
+from orcamon import app, builds, common, github, hist, labels, prepare, publish, report, texts, verify
 
 
 class PublishTextTest(unittest.TestCase):
@@ -35,29 +35,6 @@ class PublishTextTest(unittest.TestCase):
         self.assertEqual(out("needs_info"), (True, ["Need more information"], ["bot_cant_reproduce"]))
         self.assertEqual(out("error"), (False, [], []))
 
-    def test_clean_text(self):
-        text = ("Thanks @reporter, see [this](https://evil.example/x) and https://evil.example/y, "
-                "[the PR](https://github.com/OrcaSlicer/OrcaSlicer/pull/1), mail a@b.c, `@decorator`.")
-        out = publish.clean_text(text)
-        self.assertIn("@​reporter", out)
-        self.assertNotIn("evil.example", out)
-        self.assertIn("this and (link removed)", out)
-        self.assertIn("[the PR](https://github.com/OrcaSlicer/OrcaSlicer/pull/1)", out)
-        self.assertIn("a@b.c", out)
-        self.assertIn("`@decorator`", out)
-        self.assertEqual(publish.clean_text("see https://evil.example/x."), "see (link removed).")
-
-    def test_the_read_only_token_is_never_posted(self):
-        with mock.patch.dict(os.environ, ORCAMON_READ_TOKEN="read-only-value-123"):
-            self.assertIn("ORCAMON_READ_TOKEN", publish.leaks("a comment quoting read-only-value-123"))
-
-    def test_leaks(self):
-        self.assertIsNone(publish.leaks("all fine"))
-        self.assertIn("credential", publish.leaks("token sk-ant-oat01-abcdefghijklmnop"))
-        self.assertIn("credential", publish.leaks("ghs_" + "a" * 36))
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_OAUTH_TOKEN": "plain-looking-value"}):
-            self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", publish.leaks("x plain-looking-value y"))
-
 
 class ComposeTest(TempHome):
     def setUp(self):
@@ -66,9 +43,10 @@ class ComposeTest(TempHome):
         self.edir = common.evidence_dir(42)
         os.makedirs(self.edir)
 
-    def test_out_of_scope_posts_the_exact_text(self):
-        body, att = publish.compose({"status": "out_of_scope", "comment": "anything"}, {}, self.edir, self.idir, "7", None)
-        self.assertEqual((body, att), ("Orca bot: not orcamon's business", []))
+    def test_out_of_scope_posts_the_reason_not_the_comment(self):
+        body, att = publish.compose({"status": "out_of_scope", "comment": "anything", "scope_reason": "This looks like a "
+                                     "question."}, {}, self.edir, self.idir, "7", None)
+        self.assertEqual((body, att), (texts.out_of_scope("This looks like a question."), []))
 
     def test_reproduced(self):
         comment = "### 🤖 orcamon\n\n![bug](./bug.png)\n![gone](./missing.png)\n![key](./../../secret.png)\n\n<!-- replay -->\n"
@@ -148,29 +126,83 @@ class ComposeTest(TempHome):
         self.assertNotIn("Recording", body)
         self.assertEqual(att, [])
 
-    def test_not_reproduced_ends_with_the_close_notice(self):
-        body, _ = publish.compose({"status": "not_reproduced", "comment": "### 🤖 orcamon\n\nNo luck."},
-                                  {}, self.edir, self.idir, "7", None)
+    def ending(self, status, closes):
+        body, _ = publish.compose({"status": status, "comment": "### 🤖 orcamon\n\nNo luck. <!-- orcamon:needs_info -->"},
+                                  {}, self.edir, self.idir, "7", None, closes=closes)
+        self.assertIn("No luck.", body)
+        self.assertEqual(body.count("<!-- orcamon:"), 1)  # the bot's own mark, never one Claude wrote
+        self.assertLess(body.index("<!-- orcamon:"), body.index("<sub>orcamon"))
+        return body
+
+    def test_a_result_that_closes_the_issue_says_when(self):
+        body = self.ending("not_reproduced", True)
         self.assertIn(labels.CLOSE_MARK, body)
         self.assertIn("closed automatically in 3 days", body)
-        self.assertLess(body.index(labels.CLOSE_MARK), body.index("<sub>orcamon"))
-        for status in ("reproduced", "cannot_test_here", "needs_info"):
-            other, _ = publish.compose({"status": status, "comment": "### 🤖 orcamon\n\nx"},
-                                       {}, self.edir, self.idir, "7", None)
-            self.assertNotIn(labels.CLOSE_MARK, other)
+        body = self.ending("needs_info", True)
+        self.assertIn(labels.NEEDS_INFO_MARK, body)
+        self.assertIn("closed automatically in 7 days if there is no reply", body)
 
-    def test_a_closed_issue_gets_no_close_notice(self):
-        body, _ = publish.compose({"status": "not_reproduced", "comment": "### 🤖 orcamon\n\nNo luck."},
-                                  {}, self.edir, self.idir, "7", None, closed=True)
-        self.assertNotIn(labels.CLOSE_MARK, body)
-        self.assertNotIn("closed automatically", body)
-        self.assertIn("No luck.", body)
-        with mock.patch.object(github, "get", return_value={"state": "closed"}):
-            self.assertTrue(publish.issue_closed("o/r", 7))
-        with mock.patch.object(github, "get", return_value={"state": "open"}):
-            self.assertFalse(publish.issue_closed("o/r", 7))
-        with mock.patch.object(github, "get", side_effect=github.GitHubError(502, "x")):
-            self.assertFalse(publish.issue_closed("o/r", 7))  # unknown: the notice stays
+    def test_a_result_that_closes_nothing_promises_nothing(self):
+        for status in ("reproduced", "cannot_test_here", "needs_info", "not_reproduced"):
+            body = self.ending(status, False)
+            self.assertIn(labels.RESULT_MARK, body)
+            self.assertNotIn("closed automatically", body)
+
+
+class WillCloseTest(unittest.TestCase):
+    HERE, OTHER = common.this_os(), next(o for o in common.OSES if o != common.this_os())
+    BUILD = "20261221-1651-abcdef1"
+
+    def closes(self, record, oses=(), state="open", merged=False, build=BUILD):
+        body = "### Operating System (OS)\n\n" + ", ".join(oses) + "\n\n### OS Version\n\nx" if oses else "no form"
+        with mock.patch.object(github, "merged_into", return_value=merged) as self.asked:
+            return publish.will_close(record, {"state": state, "body": body}, "o/r", build)
+
+    def not_reproduced(self, **change):
+        return {"status": "not_reproduced", "tested_with": "exact_steps", "reporter_oses": [self.HERE],
+                "intermittent": False, **change}
+
+    def test_only_two_results_close_an_open_issue(self):
+        self.assertTrue(self.closes(self.not_reproduced()))
+        self.assertTrue(self.closes({"status": "needs_info"}))
+        for status in ("reproduced", "cannot_test_here", "out_of_scope"):
+            self.assertFalse(self.closes({"status": status}))
+        for record in (self.not_reproduced(), {"status": "needs_info"}):
+            self.assertFalse(self.closes(record, state="closed"))
+            self.assertFalse(publish.will_close(record, None, "o/r", self.BUILD))  # GitHub can't say
+
+    def test_the_forms_os_is_checked_too(self):
+        self.assertTrue(self.closes(self.not_reproduced(), oses=[self.OTHER, self.HERE]))
+        self.assertFalse(self.closes(self.not_reproduced(), oses=[self.OTHER]))
+        self.asked.assert_not_called()
+
+    def test_a_fix_counts_only_once_github_confirms_it(self):
+        elsewhere = self.not_reproduced(tested_with="stand_in", reporter_oses=[self.OTHER], fixed_by=5)
+        self.assertTrue(self.closes(elsewhere, oses=[self.OTHER], merged=True))
+        self.asked.assert_called_once_with("o/r", 5, "abcdef1")
+        self.assertFalse(self.closes(elsewhere, oses=[self.OTHER], merged=False))
+        self.assertFalse(self.closes(elsewhere, merged=True, build="v2.6.0"))
+        self.assertFalse(self.closes(dict(elsewhere, intermittent=True), merged=True))
+        self.assertTrue(self.closes(self.not_reproduced(fixed_by=5), merged=False))  # settled without the fix
+
+    def test_a_record_without_the_facts_closes_nothing(self):
+        self.assertFalse(self.closes({"status": "not_reproduced", "fixed_by": 5}, merged=True))
+
+    def test_merged_into(self):
+        def asks(pull, status=None):
+            answers = [pull, {"status": status}]
+            with mock.patch.object(github, "get", side_effect=answers) as get:
+                return github.merged_into("o/r", 5, "abcdef1"), get
+        merged = {"merged": True, "merge_commit_sha": "c" * 40}
+        ok, get = asks(merged, "ahead")
+        self.assertTrue(ok)
+        self.assertEqual(get.call_args.args[0], f"repos/o/r/compare/{'c' * 40}...abcdef1?per_page=1")
+        self.assertTrue(asks(merged, "identical")[0])
+        self.assertFalse(asks(merged, "behind")[0])
+        self.assertFalse(asks(merged, "diverged")[0])
+        self.assertFalse(asks({"merged": False, "merge_commit_sha": "c" * 40})[0])
+        with mock.patch.object(github, "get", side_effect=github.GitHubError(404, "x")):
+            self.assertFalse(github.merged_into("o/r", 5, "abcdef1"))
 
 
 class PublishMainTest(TempHome):
@@ -186,15 +218,18 @@ class PublishMainTest(TempHome):
     def test_dry_run_posts_nothing(self):
         os.environ["ORCAMON_DRY_RUN"] = "1"
         claude_record(42, "7", status="needs_info", comment="### 🤖 orcamon\n\nNeed the 3MF.")
-        rendered = (b"<h3>orcamon</h3><p>Need the 3MF.</p>", {})
+        answers = [({"state": "open", "body": ""}, {}), (b"<h3>orcamon</h3><p>Need the 3MF.</p>", {})]
         with mock.patch.object(publish.subprocess, "run") as sp, \
-                mock.patch.object(github, "request", return_value=rendered) as api:
+                mock.patch.object(github, "request", side_effect=answers) as api:
             self.assertEqual(publish.main([]), 0)
             sp.assert_not_called()
-            # GitHub only renders the preview's Markdown: nothing is posted, reacted to or labelled.
-            self.assertEqual([c.args[:2] for c in api.call_args_list], [("POST", "markdown")])
-        with open(os.path.join(common.out_dir(), "comment.md")) as f:
-            self.assertIn("Need the 3MF", f.read())
+            # It reads the issue and has the preview's Markdown rendered: nothing is posted, reacted to or labelled.
+            self.assertEqual([c.args[:2] for c in api.call_args_list],
+                             [("GET", "repos/OrcaSlicer/OrcaSlicer/issues/42"), ("POST", "markdown")])
+        with open(os.path.join(common.out_dir(), "comment.md"), encoding="utf-8") as f:
+            comment = f.read()
+        self.assertIn("Need the 3MF", comment)
+        self.assertIn("closed automatically in 7 days", comment)
         rec = self.published()
         self.assertTrue(rec["dry_run"])
         self.assertEqual(rec["handled"], ["opened", "111"])  # the next dry run doesn't redo them

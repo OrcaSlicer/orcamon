@@ -52,6 +52,12 @@ class Build:
         return f"Build({self.name})"
 
 
+def commit_of(name):
+    """The short commit in a nightly's name; None for a release, which is named by its tag."""
+    m = re.fullmatch(r"\d{8}-\d{4}-([0-9a-f]{7})", name or "")
+    return m.group(1) if m else None
+
+
 def app_repo():
     return os.environ.get("ORCAMON_APP_REPO") or "OrcaSlicer/OrcaSlicer"
 

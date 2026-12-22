@@ -5,7 +5,8 @@ match the digests prepare took before Claude started, and what it handles (the r
 comes from prepare's step outputs, never from a file Claude could edit. Then:
 
 - Claude's record (verdict and comment) is checked and its text cleaned: no @mentions, links only to
-  OrcaSlicer's GitHub, nothing that looks like a credential;
+  OrcaSlicer's GitHub, nothing that looks like a credential (texts.py);
+- whether the issue will close on the result is decided again here, not taken from Claude;
 - one comment is posted with the run's screenshots and recording (gh issue comment --attach), the
   labels for the outcome are set, and each handled /bot orcamon command gets a 👍;
 - a published record lists what was posted and the requests it handled;
@@ -24,12 +25,11 @@ import shutil
 import subprocess
 import zipfile
 
-from . import common, conversation, github, hist, labels, prepare, report, sanitize
+from . import builds, common, conversation, gate, github, hist, labels, prepare, report, sanitize, texts
+from .texts import clean_text, leaks
 
 STATUSES = ("out_of_scope", "cannot_test_here", "needs_info", "reproduced", "not_reproduced", "error")
-OUT_OF_SCOPE_TEXT = "Orca bot: not orcamon's business"
 ATTACH_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov", ".webm")
-ALLOWED_LINK = re.compile(r"^https://github\.com/(OrcaSlicer/|user-attachments/)")
 MAX_BODY = 60_000
 REPLAY_MARK = "<!-- replay -->"
 # The files a replay loads that are zipped with it: models, projects and presets.
@@ -55,20 +55,6 @@ def validate(record):
     return problems
 
 
-def clean_text(text):
-    """No @mentions (nobody gets pinged by the bot) and links only to OrcaSlicer's GitHub."""
-    text = re.sub(r"(?<![\w`/])@(?=[A-Za-z0-9])", "@​", text)
-
-    def md_link(m):
-        return m.group(0) if ALLOWED_LINK.match(m.group(2)) else m.group(1)
-    text = re.sub(r"\[([^\]\n]*)\]\((https?://[^)\s]+)\)", md_link, text)
-
-    def bare(m):
-        url = m.group(0).rstrip(".,;:!?")
-        return m.group(0) if ALLOWED_LINK.match(url) else "(link removed)" + m.group(0)[len(url):]
-    return re.sub(r"(?<![(\w])https?://[^\s)<>\]]+", bare, text)
-
-
 def local_refs(body, edir, run):
     """Media the body references as ./name: (kept, dropped) by whether evidence/<run>-name exists."""
     kept, dropped = [], []
@@ -88,36 +74,22 @@ def outcome(result):
     return (True,) + labels.for_status(result["status"])
 
 
-def close_notice():
-    """The end of a not-reproduced comment: the issue closes unless someone objects. The mark is what
-    OrcaSlicer's auto-close workflow looks for."""
-    return (f"{labels.CLOSE_MARK}\nThis issue will be closed automatically in {labels.CLOSE_DAYS} days.\n\n"
-            "- If you agree, 👍 this comment.\n"
-            "- To keep it open, 👎 this comment or reply, ideally with a project file or the steps that show "
-            "the problem.")
-
-
-def issue_closed(repo, number):
-    """Whether the issue is closed now, as when a maintainer reruns the bot on one; False when GitHub
-    can't say."""
-    try:
-        issue = github.get(f"repos/{repo}/issues/{number}")
-    except (github.GitHubError, OSError):
+def will_close(record, issue, repo, build):
+    """Whether the issue closes on this result unless someone objects or answers. For not_reproduced it is
+    decided again here, from the issue form's own OS answer and from GitHub on the fix, not on Claude's
+    word alone. When in doubt, no: the result is posted and the issue stays open."""
+    if not isinstance(issue, dict) or issue.get("state") != "open":
         return False
-    return isinstance(issue, dict) and issue.get("state") == "closed"
-
-
-def leaks(text):
-    """Why text must not be posted: it holds something that looks like a credential. Claude's text comes
-    after reading untrusted issues, so this is checked, not trusted."""
-    m = common.SECRET_RE.search(text)
-    if m:
-        return f"it contains something that looks like a credential ({m.group(0)[:10]}…)"
-    for var in common.CLAUDE_SECRETS + common.GITHUB_SECRETS:
-        value = os.environ.get(var) or ""
-        if len(value) >= 8 and value in text:
-            return f"it contains the value of {var}"
-    return None
+    if record["status"] == "needs_info":
+        return True
+    if record["status"] != "not_reproduced":
+        return False
+    here, listed = common.this_os(), gate.issue_oses(issue.get("body"))
+    if not hist.not_reproduced_problems(record, here, fixed=False) and (not listed or here in listed):
+        return True
+    fix, commit = record.get("fixed_by"), builds.commit_of(build)
+    return (isinstance(fix, int) and bool(commit) and not hist.not_reproduced_problems(record, here, fixed=True)
+            and github.merged_into(repo, fix, commit))
 
 
 def published_replay(path, idir):
@@ -210,13 +182,13 @@ def comment_link(repo, number, request_id):
     return f"https://github.com/{repo}/issues/{number}#issuecomment-{request_id}"
 
 
-def compose(record, verify, edir, idir, run, build, repo=None, number=None, commands=(), closed=False):
+def compose(record, verify, edir, idir, run, build, repo=None, number=None, commands=(), closes=False):
     """(body, attachments) of the comment. Its ./name references become ./<run>-name, the files in
-    evidence/, so the body file must be written there. A closed issue gets no auto-close notice: it
-    would promise to close what is closed already."""
+    evidence/, so the body file must be written there. closes: the issue closes on this result unless
+    someone objects or answers (will_close), so the comment says so."""
     status = record["status"]
     if status == "out_of_scope":
-        return OUT_OF_SCOPE_TEXT, []
+        return texts.out_of_scope(record.get("scope_reason")), []
     body = clean_text(record["comment"].strip())
     kept, dropped = local_refs(body, edir, run)
     for name in dropped:  # a reference to a file that isn't there would show as a broken image
@@ -243,8 +215,7 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
         handled = f"handled: {'request' if len(commands) == 1 else 'requests'} {links} · "
     footer = (f"<sub>orcamon · {build or 'nightly'} · {common.this_os()} {common.this_arch()} · {handled}"
               f"maintainers can rerun it with <code>/bot orcamon &lt;instructions&gt;</code></sub>")
-    notice = "\n\n" + close_notice() if status == "not_reproduced" and not closed else ""
-    body = body[:MAX_BODY - 2000] + notice + "\n\n" + footer
+    body = body[:MAX_BODY - 2000] + "\n\n" + texts.ending(status, closes) + "\n\n" + footer
     attachments = [os.path.join(edir, f"{run}-{n}") for n in dict.fromkeys(kept)]
     video = os.path.join(edir, f"{run}-repro.mp4")
     video = video if confirmed and os.path.isfile(video) else None
@@ -343,9 +314,13 @@ def publish(number, run, repo, dry, result=None):
         common.log(f"status {record['status']}: nothing to post")
         react("-1")
         return 0
-    closed = record["status"] == "not_reproduced" and issue_closed(repo, number)
-    body, attachments = compose(record, verify, edir, idir, run, os.environ.get("ORCAMON_BUILD"),
-                                repo, number, commands, closed=closed)
+    build = os.environ.get("ORCAMON_BUILD")
+    try:
+        issue = github.get(f"repos/{repo}/issues/{number}")
+    except (github.GitHubError, OSError):
+        issue = None
+    closes = will_close(record, issue, repo, build)
+    body, attachments = compose(record, verify, edir, idir, run, build, repo, number, commands, closes=closes)
     reason = leaks(body)
     if reason:
         result["note"] = f"Not posting: {reason}"

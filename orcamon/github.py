@@ -132,6 +132,19 @@ def remove_label(repo, number, name):
             raise
 
 
+def merged_into(repo, pull, commit):
+    """Whether pull request pull is merged and commit contains it; False when GitHub can't say."""
+    try:
+        data = get(f"repos/{repo}/pulls/{int(pull)}")
+        if not data.get("merged") or not data.get("merge_commit_sha"):
+            return False
+        compared = get(f"repos/{repo}/compare/{data['merge_commit_sha']}...{quote(commit)}?per_page=1")
+        return compared.get("status") in ("ahead", "identical")
+    except (GitHubError, OSError) as e:
+        common.log(f"couldn't check whether #{pull} is in {commit} ({str(e)[:120]})")
+        return False
+
+
 def artifacts(repo, name):
     """The unexpired artifacts called name, newest first."""
     data = get(f"repos/{repo}/actions/artifacts?name={quote(name)}&per_page=100")

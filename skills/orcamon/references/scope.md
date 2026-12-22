@@ -3,8 +3,7 @@
 orcamon only checks bugs in the OrcaSlicer application. Decide from the issue and all its comments,
 not from the template or labels alone: reporters pick the wrong template often.
 
-**When unsure, continue.** A wrong "not orcamon's business" on a real bug costs more than a wasted
-attempt. A maintainer's instructions (the run's `trigger` record) overrule this file.
+**When unsure, continue.** Turning away a real bug costs more than a wasted attempt. A maintainer's instructions (the run's `trigger` record) overrule this file.
 
 | In scope: continue | Out of scope: `out_of_scope` |
 |---|---|
