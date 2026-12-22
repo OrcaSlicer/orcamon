@@ -9,3 +9,7 @@ The `orcaslicer-mcp-skills` skill is the manual. This file keeps what orcamon ru
   `project_import {"paths": [...]}` takes only its objects.
 - `plate_slice {}` returns `plates[].outcome`; read `plate_slice_stats` for numbers.
 - Every path passed to a tool is absolute.
+- `preset_list` marks only the presets that aren't installed, with `installed: false`; an installed one
+  has no `installed` at all. (Tried on nightly 20261222-0230-349b020 for #18474.)
+- Installing a printer leaves the project with unsaved changes, so a `project_open` after it needs
+  `"discard_changes": true`. (Same.)

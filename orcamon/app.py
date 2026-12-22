@@ -1,6 +1,6 @@
 """orcamon-app: Claude's handle on OrcaSlicer during a run, a wrapper around the build's orca_mcp.py.
 
-    orcamon-app launch [--build NAME] [--fresh] [--printer "<model>@<nozzle>" --vendor V] [--filament F] [--cad]
+    orcamon-app launch [--build NAME] [--fresh] [--cad]
     orcamon-app stop
     orcamon-app call TOOL ['<json args>'] [--wait]
     orcamon-app screenshot /abs/out.png [--target main|canvas|dialog]
@@ -13,6 +13,10 @@ launch starts this run's build (the newest nightly when the run began), or anoth
 Windows it opens on the runner's desktop. Each launch takes a free port, so runners on one machine
 never collide. The orcaslicer MCP tools reach the app through the stdio bridge on that datadir, so a
 relaunch needs nothing else.
+
+A reporter's printer and filament are installed in the app, through the MCP tools (printer_install,
+filament_install), as a person installs them: a build ships its vendors' profiles packed, which only
+the app reads.
 """
 
 import argparse
@@ -120,9 +124,6 @@ def main(argv=None):
         ap = argparse.ArgumentParser(prog="orcamon-app launch")
         ap.add_argument("--build")
         ap.add_argument("--fresh", action="store_true", help="start from an empty datadir")
-        ap.add_argument("--printer")
-        ap.add_argument("--vendor")
-        ap.add_argument("--filament")
         ap.add_argument("--cad", action="store_true")
         a = ap.parse_args(rest)
         build = builds.get(a.build)
@@ -133,9 +134,6 @@ def main(argv=None):
         os.makedirs(datadir, exist_ok=True)
         common.write_text(launched_file(session), build.name + "\n")
         args = launch_args(build, datadir, os.environ.get("ORCAMON_PORT") or free_port())
-        for flag in ("printer", "vendor", "filament"):
-            if getattr(a, flag):
-                args += [f"--{flag}", getattr(a, flag)]
         if a.cad:
             args.append("--cad")
         return harness(build, args, env)

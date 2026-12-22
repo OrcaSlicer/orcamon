@@ -126,6 +126,30 @@ orcamon-app stop
 On Linux the app runs on a private headless screen. On macOS and Windows it opens on the runner's
 desktop: work only with its own window, through the tools.
 
+**Test with the reporter's printer, filament and process.** The app ships every vendor's profiles, but
+a datadir starts with one default printer: install what the report names, as a person does in the
+Printer Selection and System Filaments dialogs, then select it. Never settle for a generic printer
+because the vendor's "isn't loaded"; `printer_list_models` lists every model the build ships.
+
+1. `printer_list_models {"query":"X-Plus 4"}` gives the model's `vendor`, `model` and `nozzles`.
+2. `printer_install {"models":[{"vendor":"Qidi","model":"Qidi X-Plus 4","nozzles":["0.4"]}]}` installs it
+   and selects it, with its default process and filament (`"preset_changes":"discard"` if presets have
+   unsaved changes).
+3. A filament: `preset_list {"type":"filament","query":"PETG Rapido","include_uninstalled":true}` lists
+   the ones the selected printer can use, with `installed: false` on those to install. Install one by
+   that exact name, `filament_install {"names":["QIDI PETG Rapido @Qidi X-Plus 4 0.4 nozzle"]}` (its short
+   name installs a general version this printer can't select), then `preset_select {"type":"filament",
+   "name":"QIDI PETG Rapido @Qidi X-Plus 4 0.4 nozzle"}`.
+4. Another process than the printer's default: `preset_select {"type":"process","name":"…"}`.
+5. A reporter's 3MF: first read its `Metadata/project_settings.config` (JSON, in the zip) for
+   `printer_model`, `printer_variant` (the nozzle), `print_settings_id` and `filament_settings_id`;
+   install that printer and those filaments, then `project_open {"path":"…","discard_changes":true}`.
+   Opened without them installed, the app asks to confirm a "Customized Preset" and loads the
+   project's presets as copies named `… (name.3mf)`, not the vendor's. A name that is no system
+   preset is the reporter's own; the 3MF carries its settings.
+
+These calls go into the replay, so the bot's check in a fresh app installs the same.
+
 - Every path you pass to a tool is absolute.
 - **Load reporters' files from `inputs/`**, never from `inputs/.originals/`. A guard refuses to load a
   project, preset or G-code that names a post-processing script, since OrcaSlicer would run that
