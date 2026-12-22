@@ -23,7 +23,7 @@ import sys
 import time
 import uuid
 
-from . import app, builds, common, conversation, hist, procs, verify
+from . import app, builds, common, conversation, gate, hist, procs, verify
 
 MODEL, EFFORT = "claude-opus-5-5", "medium"
 START_OVER = re.compile(r"\b(?:start (?:over|afresh|from scratch)|new session|fresh session)\b", re.I)
@@ -268,7 +268,7 @@ def main(argv=None):
     hpath = hist.path_for(number)
     name, effort = model()
     hist.append(hpath, {"type": "run_start", "build": build.name, "os": common.this_os(), "arch": common.this_arch(),
-                        "model": name, "effort": effort}, run)
+                        "runner_oses": gate.available_oses(), "model": name, "effort": effort}, run)
     started, end, record = time.time(), {"status": "error"}, None
     try:
         triggers = [r for r in hist.read(hpath) if r.get("type") == "trigger" and r.get("run") == str(run)]

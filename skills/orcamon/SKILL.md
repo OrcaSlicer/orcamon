@@ -105,8 +105,9 @@ value, a GUI state, a picture. Read `knowledge/limits.md` and any recipe that fi
   or the evidence ties the bug to another OS than this run's (the reporter says so, or it involves
   something that OS alone has), or to a physical printer or a printer connection. Not on a guess: if
   it can run here, try it, and if it doesn't show, it is `not_reproduced`, with the suggestion to rerun
-  on the reporter's OS. Say which OS it needs: a maintainer can rerun it there with
-  `/bot orcamon on Windows` (or macOS, Linux). When you can't test it but the next useful step is an
+  on the reporter's OS. Say which OS it needs. If your `run_start` record's `runner_oses` lists it, a
+  maintainer can rerun the bot there with `/bot orcamon on Windows` (or macOS, Linux); if not, the bot
+  has no machine with that OS, so say that someone on it will need to check. When you can't test it but the next useful step is an
   answer from the reporter (what their printer's page shows, which service runs on it), it is
   `needs_info` with those questions: keep `cannot_test_here` for issues only a maintainer with that OS
   or that hardware can move.
@@ -196,6 +197,9 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
   program on the next G-code export; the copies in `inputs/` have it removed. If the issue is about
   the post-processing script itself, don't run the reporter's script: use a harmless one of your own.
 - Budget: about 15 minutes. Vary what the report leaves open; stop when the observable is clear.
+- **Check that what you set took effect** before you draw a conclusion from it: read it back with
+  `settings_get`, or find it in the G-code. A tool, a preset or a project can override a value you
+  set, and then you tested something else than the report.
 - If it doesn't show on the nightly and the reporter runs 2.6 or later, try their version
   (`fetch-release`, then `launch --build`): showing there means it is probably fixed already
   (`not_reproduced`, say so). Before 2.6 no release can be tried; look for the fixing pull request
@@ -271,6 +275,11 @@ which nobody saw: write as if it didn't exist.
   comment with two or three sentences in their language: the verdict and what you ask of them.
 - If a related issue looks like the same bug, say so in one line ("This looks like the same bug as
   #<n>."), whatever the status.
+
+**Before you record, read the comment against your evidence.** Every claim in it (a number, a
+setting's value, where or when something happens) must come from a check you ran or a picture you
+took in this run. Cut or narrow any that doesn't, and any that your own output contradicts. Write as
+"the bot" throughout.
 
 Then append your record (`references/record.schema.json`) and end:
 

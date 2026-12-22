@@ -62,6 +62,12 @@ class TriageTest(TempHome):
         self.assertIn("TMPDIR", seen)  # temporary files stay in the run's folder
         self.assertIn("GH_CONFIG_DIR", seen)  # gh never finds the runner account's own login
 
+    def test_run_start_says_which_oses_have_runners(self):
+        os.environ["ORCAMON_OSES"] = "Linux, Windows"
+        self.run_once("4")
+        start = hist.last(hist.read(hist.path_for(9)), "run_start", "4")
+        self.assertEqual(start["runner_oses"], ["Linux", "Windows"])
+
     def test_claude_gets_the_apps_read_only_token_as_gh_token(self):
         os.environ.update(ORCAMON_READ_TOKEN="read-only-value", FAKE_READ_TOKEN="read-only-value")
         self.run_once("4")

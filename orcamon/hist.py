@@ -7,7 +7,7 @@ session (its id in session-id.txt). Records, in the order a run writes them:
                               /bot orcamon command (who, their instructions), or a run started from
                               the Actions page
   fetch      prepare          what's new: comments, attachments
-  run_start  triage           the build, the OS, the model and effort
+  run_start  triage           the build, the OS, the OSes orcamon has runners on, the model and effort
   guard      orcamon-guard    a refused call
   claude     Claude           verdict, summary, the comment to post, lessons (through hist-append)
   verify     triage           the bot's own replay check of a reproduced bug

@@ -99,4 +99,5 @@ jobs:
           claude-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_ORCAMON }}
           read-token: ${{ steps.reader.outputs.token }}
           dry-run: ${{ (inputs.dry_run && 'true') || vars.ORCAMON_DRY_RUN || 'true' }}
+          oses: ${{ vars.ORCAMON_OSES }}
           allow-triage: ${{ vars.ORCAMON_ALLOW_TRIAGE }}
