@@ -3,9 +3,10 @@ import os
 import unittest
 from unittest import mock
 
-from helpers import TempHome, claude_record
+from fakes import FAKE_HARNESS
+from helpers import TempHome, claude_record, make_build
 
-from orcamon import common, github, hist, prepare, publish, report, verify
+from orcamon import builds, common, github, hist, prepare, publish, report, verify
 
 
 class PublishTextTest(unittest.TestCase):
@@ -196,16 +197,44 @@ class VerifyClassifyTest(unittest.TestCase):
         return {"passed": passed, "failed_step": failed,
                 "steps": [{"index": failed, "tool": "c", "reason": {"kind": kind}}]}
 
-    def test_classify(self):
-        self.assertEqual(verify.classify(self.REPLAY, self.result(2, "expect"))[0], "verified")
-        self.assertEqual(verify.classify(self.REPLAY, self.result(1, "expect"))[0], "broken")
-        self.assertEqual(verify.classify(self.REPLAY, self.result(2, "tool"))[0], "broken")
+    def test_classify(self):  # OrcaSlicer counts a replay's steps from 1
+        self.assertEqual(verify.classify(self.REPLAY, self.result(3, "expect"))[0], "verified")
+        self.assertEqual(verify.classify(self.REPLAY, self.result(2, "expect"))[0], "broken")
+        self.assertEqual(verify.classify(self.REPLAY, self.result(3, "tool"))[0], "broken")
         self.assertEqual(verify.classify(self.REPLAY, {"passed": True})[0], "passed")
         self.assertEqual(verify.classify(self.REPLAY, None)[0], "error")
 
     def test_json_prefix(self):
         self.assertEqual(verify._json_prefix('{"passed": false}\ntrailing text'), {"passed": False})
         self.assertIsNone(verify._json_prefix("no json"))
+
+
+class VerifyRunTest(TempHome):
+    def verify(self):
+        """verify.run on a replay whose last step fails its expect, against the stand-in harness."""
+        rdir = common.run_dir(3, "9")
+        self.write(os.path.join(rdir, "replay.json"),
+                   json.dumps({"steps": [{"tool": "app_wait"}, {"tool": "app_state", "expect": {"/tab": {"eq": "x"}}}]}))
+        build = builds.Build(make_build(self.cache))
+        self.write(build.harness, FAKE_HARNESS)
+        return verify.run(rdir, build, "9")
+
+    def test_the_recording_is_encoded_before_the_app_stops(self):
+        out = self.verify()
+        self.assertEqual((out["outcome"], out["verified"], out["failed_step"]), ("verified", True, 2))
+        self.assertEqual(out["video"], "repro.mp4")
+
+    def test_a_recording_that_never_ends_keeps_the_verdict(self):
+        os.environ["FAKE_ENCODE_HANGS"] = "1"
+        with mock.patch.object(verify, "ENCODE_TIMEOUT_S", 1):
+            out = self.verify()
+        self.assertEqual((out["outcome"], out["verified"], out["video"]), ("verified", True, None))
+
+    def test_a_video_claude_left_is_not_the_recording(self):
+        os.environ["FAKE_ENCODE_HANGS"] = "1"
+        self.write(os.path.join(common.run_dir(3, "9"), "repro.mp4"), "claude's own")
+        with mock.patch.object(verify, "ENCODE_TIMEOUT_S", 1):
+            self.assertIsNone(self.verify()["video"])
 
 
 class ReportTest(TempHome):
