@@ -25,7 +25,7 @@ import uuid
 
 from . import app, builds, common, conversation, gate, hist, procs, verify
 
-MODEL, EFFORT = "claude-opus-5-5", "medium"
+MODEL, EFFORT = "claude-opus-5-6", "medium"
 START_OVER = re.compile(r"\b(?:start (?:over|afresh|from scratch)|new session|fresh session)\b", re.I)
 RESUME_FAILED = re.compile(r"no conversation found|session[^\n]{0,40}not found|could not (?:find|resume)[^\n]{0,40}session", re.I)
 AUTH_FAILURE = re.compile(r"authentication_error|authentication_failed|invalid (?:x-)?api.?key|invalid bearer token"
