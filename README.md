@@ -21,3 +21,10 @@ Comment on an issue, starting the comment with `/bot orcamon`:
 People with write access to the repository can use these commands. The bot reacts 👀 when it sees
 a command and 👍 when it has answered it. Commands sent while it's busy are answered together in its
 next comment.
+
+## Trying it on an issue
+
+Maintainers can run the bot on any issue from OrcaSlicer's Actions page: **orcamon → Run workflow**,
+with the issue's number and, if you like, instructions. With **Dry run** ticked, as it is by default,
+the bot posts nothing. The run's summary shows the comment it would post, with a link to a preview of
+its screenshots and recording.

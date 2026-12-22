@@ -5,6 +5,7 @@ The workflow's steps (the action runs these):
   prepare                  the conversation, the requests, the thread, the tools, the build
   triage                   Claude works on the issue (the Claude token, no GitHub token)
   publish                  the comment, the labels, the conversation for the next run
+  summary                  the job summary, with links to the artifacts uploaded after publish
 
 Claude's commands during a run (<home>/bin wraps them):
   app                      orcamon-app: launch and drive OrcaSlicer
@@ -125,6 +126,9 @@ def main(argv=None):
     if cmd == "publish":
         from . import publish
         return publish.main(rest)
+    if cmd == "summary":
+        from . import report
+        return report.main(rest)
     if cmd == "app":
         from . import app
         return app.main(rest)

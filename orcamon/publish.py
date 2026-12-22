@@ -9,9 +9,11 @@ comes from prepare's step outputs, never from a file Claude could edit. Then:
 - one comment is posted with the run's screenshots and recording (gh issue comment --attach), the
   labels for the outcome are set, and each handled /bot orcamon command gets a 👍;
 - a published record lists what was posted and the requests it handled;
-- the conversation is packed for the next run, whatever happened.
+- the conversation is packed for the next run, whatever happened;
+- the job summary says what happened (report.py).
 
-With ORCAMON_DRY_RUN the comment and its files go to <home>/out/ instead, and nothing is posted.
+With ORCAMON_DRY_RUN the comment and its files go to <home>/out/ instead, and nothing is posted; the
+summary shows the comment, and a preview page shows it with its files.
 """
 
 import hashlib
@@ -21,7 +23,7 @@ import re
 import shutil
 import subprocess
 
-from . import common, conversation, github, hist, prepare
+from . import common, conversation, github, hist, prepare, report
 
 STATUSES = ("out_of_scope", "cannot_test_here", "needs_info", "reproduced", "not_reproduced", "error")
 OUT_OF_SCOPE_TEXT = "Orca bot: not orcamon's business"
@@ -234,22 +236,40 @@ def requests_handled():
     return [r for r in (os.environ.get("ORCAMON_REQUESTS") or "").split(",") if r]
 
 
-def publish(number, run, repo, dry):
-    """Post (or, in a dry run, write) the result. Returns 0 when it went up or there was nothing to post."""
+def checked_note(text):
+    """Claude's summary of its run, cleaned and checked like the comment, for the job summary; None when
+    there is none or it can't be shown."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    text = clean_text(text.strip())[:report.MAX_NOTE]
+    return None if leaks(text) else text
+
+
+def publish(number, run, repo, dry, result=None):
+    """Post (or, in a dry run, write) the result. Returns 0 when it went up or there was nothing to post.
+    What happened goes into result, for the job summary."""
+    result = {} if result is None else result
     idir, edir, hpath = common.issue_dir(number), common.evidence_dir(number), hist.path_for(number)
     handled = requests_handled()
     commands = [r for r in handled if r.isdigit()]
     react = (lambda c: None) if dry else (lambda c: [github.react(repo, i, c) for i in commands])
     records = hist.read(hpath)
     record = hist.last(records, "claude", run)
+    end = hist.last(records, "run_end", run) or {}
+    result.update(status=(record or {}).get("status") if isinstance(record, dict) else None,
+                  usage=end.get("usage"), claude_summary=checked_note((record or {}).get("summary")
+                                                                      if isinstance(record, dict) else None))
+    result["status"] = result["status"] or end.get("status")
     problems = validate(record)
     if problems:
+        result["note"] = "Not posting: " + "; ".join(problems)
         common.log("not posting: " + "; ".join(problems))
         react("-1")
         return 1
     verify = hist.last(records, "verify", run) or {}
     post, add, remove = outcome(record, bool(verify.get("verified")))
     if not post:
+        result["note"] = "Nothing to post"
         common.log(f"status {record['status']}: nothing to post")
         react("-1")
         return 0
@@ -257,9 +277,11 @@ def publish(number, run, repo, dry):
                                 repo, number, commands)
     reason = leaks(body)
     if reason:
+        result["note"] = f"Not posting: {reason}"
         common.log(f"not posting: {reason}")
         react("-1")
         return 1
+    result.update(body=body, attachments=attachments, labels=add)
     if dry:
         out = common.out_dir()
         shutil.rmtree(out, ignore_errors=True)
@@ -278,6 +300,7 @@ def publish(number, run, repo, dry):
         current = [lbl["name"] for lbl in github.get(f"repos/{repo}/issues/{number}").get("labels", [])]
         set_labels(repo, number, current, add, remove)
     except (github.GitHubError, OSError) as e:
+        result["note"] = "Posting failed; the publish step's log says why"
         common.log(f"posting failed: {str(e)[:300]}")
         react("-1")
         return 1
@@ -286,9 +309,26 @@ def publish(number, run, repo, dry):
             os.unlink(body_file)
     hist.append(hpath, {"type": "published", "status": record["status"], "comment_url": url, "labels": add,
                         "verified": bool(verify.get("verified")), "handled": handled, "body": body}, run)
+    result["url"] = url
     react("+1")
     common.log(f"posted {url}; labels: {', '.join(add) or 'none'}")
     return 0
+
+
+def write_report(number, run, repo, dry, result):
+    """The job summary for the summary step, and a dry run's preview page; never stops publish."""
+    from .triage import usage_line
+    try:
+        if dry and result.get("body") is not None:
+            folder = os.path.join(common.home(), "preview")
+            os.makedirs(folder, exist_ok=True)
+            page = os.path.join(folder, f"orcamon-{number}-preview.html")
+            common.write_text(page, report.preview_html(result["body"], result.get("attachments") or [], repo, number))
+            common.set_output("preview", page)
+        usage = usage_line(result["usage"]) if result.get("usage") else None
+        common.write_text(report.summary_path(), report.summary_markdown(number, run, dry, result, usage))
+    except (OSError, ValueError, KeyError) as e:
+        common.log(f"no summary: {e}")
 
 
 def main(argv=None):
@@ -296,9 +336,11 @@ def main(argv=None):
     reason = tampered()
     if reason:
         common.die(f"not posting, and keeping nothing: {reason}")
+    result = {}
     try:
-        rc = publish(number, run, repo, dry)
+        rc = publish(number, run, repo, dry, result)
     finally:
+        write_report(number, run, repo, dry, result)
         packed = conversation.pack(number, common.issue_dir(number))
         common.set_output("conversation", packed or "")
         if dry and os.path.isdir(common.out_dir()):

@@ -35,16 +35,27 @@ workflow would not keep that lock, because its jobs would be defined in orcamon'
 
 ### work
 
-Three steps, each with only the token it needs:
+Four steps, each with only the token it needs:
 
 | Step | Tokens | Does |
 |---|---|---|
 | `prepare` | GitHub | Restores the issue's conversation, gathers the requests, fetches the thread and its attachments, and gets the tools and the nightly. Writes Claude's config. Its outputs are the requests, the build, gh's path and digest, and the digest of the action's files |
 | `triage` | Claude | Refuses to start if a GitHub token is in its environment. Runs Claude (Opus, medium effort) on the `/orcamon` skill, with its own `CLAUDE_CONFIG_DIR`. Then ends what Claude started, replays a claimed reproduction in a fresh app (the verification), and empties the step's `GITHUB_ENV`/`GITHUB_PATH`/`GITHUB_OUTPUT` files |
-| `publish` | GitHub | Checks the action's files and gh against prepare's digests. Checks Claude's record and cleans its text, posts the comment with its files (`gh issue comment --attach`, else text only through the API), sets labels and reacts. Packs the conversation. Runs with `-I -B` and a fresh bytecode folder |
+| `publish` | GitHub | Checks the action's files and gh against prepare's digests. Checks Claude's record and cleans its text, posts the comment with its files (`gh issue comment --attach`, else text only through the API), sets labels and reacts. Packs the conversation, and writes the job summary and a dry run's preview. Runs with `-I -B` and a fresh bytecode folder |
+| `summary` | none | Checks the action's files like publish, and puts publish's summary on the run's page with the links to the artifacts uploaded since |
 
 After `publish`, the action uploads the conversation as the artifact `orcamon-conversation-<N>`. In a
-dry run it also uploads the comment that would have been posted.
+dry run it also uploads the comment that would have been posted, zipped with its files, and a preview:
+one HTML page with the comment as GitHub renders it and its screenshots and recording embedded,
+uploaded unzipped so that it opens in the browser.
+
+### The run's summary
+
+Each run's summary page says what happened: the status, the labels, the comment (a link to it once
+posted; in a dry run, its text and a link to the preview), the run's usage line, and Claude's own summary
+of its run. A summary shows images only from public addresses, and a dry run's files have none, which
+is why they are in the preview. A run started from the Actions page is a dry run while its **Dry run**
+box is ticked, whatever `ORCAMON_DRY_RUN` says.
 
 ## The issue's conversation, on any runner
 
@@ -136,10 +147,15 @@ presets that carry a post-processing script, before any MCP call.
 Each run logs one public line, also kept in its `run_end` record:
 
 ```
-orcamon: tokens 1.2M in (1.1M cached), 35k out; limit five_hour: allowed, 42% used, resets 2026-12-22 18:00 UTC
+orcamon: tokens 1.2M in (1.1M cached), 35k out; this week 23% used, resets 2026-12-26 01:00 UTC
 ```
 
-The token counts come from Claude Code's result message, and the limit from its `rate_limit_event`.
+The token counts come from Claude Code's result message. The week's usage is the plan's, as `/usage`
+shows it: once Claude is done, triage asks the same Claude Code process for it (the `get_usage`
+control request, which is why the prompt goes in as a stream-json message). The bot's token is
+inference-only, so nothing else can read it. When Claude Code has none to give, the line falls back to
+the limit from its `rate_limit_event`, which carries a percentage only near the limit, and the log
+says so. The limit is also added when it is hit, close, or in overage.
 
 ## Labels
 
@@ -175,7 +191,9 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   headless screen and Chrome from starting, and a run has no one to approve a command outside it. Use
   an account without personal logins, as GitHub advises for any self-hosted runner.
 - **What posts:** links only to OrcaSlicer's GitHub, no @mentions, and nothing that looks like a
-  credential. Public logs carry status lines only: no issue text, transcripts or tokens.
+  credential. Public logs carry status lines only: no issue text, transcripts or tokens. The run's
+  summary, public too, also shows the comment and Claude's summary of its run, both cleaned and checked
+  as a posted comment is.
 - **On the web** (`orcamon-browse`, WebFetch): the bot identifies as a bot, logs in nowhere and solves
   no CAPTCHAs.
 - **This repo's `main`** decides what the runners do: protect it, or pin a commit in the caller.

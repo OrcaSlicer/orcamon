@@ -115,6 +115,17 @@ class TriageTest(TempHome):
         self.assertEqual(self.run_once("4"), 0)
         self.assertEqual(hist.last(hist.read(hist.path_for(9)), "run_end")["status"], "no_record")
 
+    def test_the_plans_usage(self):
+        self.run_once("4")
+        usage = hist.last(hist.read(hist.path_for(9)), "run_end")["usage"]
+        self.assertEqual(usage["plan"]["seven_day"], {"utilization": 23.4, "resets_at": "2026-12-26T01:00:00Z"})
+        self.assertIn("this week 23% used, resets 2026-12-26 01:00 UTC", triage.usage_line(usage))
+        os.environ["FAKE_NO_PLAN"] = "1"
+        self.run_once("5")
+        usage = hist.last(hist.read(hist.path_for(9)), "run_end")["usage"]
+        self.assertEqual(usage["plan"], {})
+        self.assertIn("; limit five_hour: allowed, 42% used", triage.usage_line(usage))
+
 
 class UsageTest(unittest.TestCase):
     def test_usage_line(self):
@@ -126,6 +137,11 @@ class UsageTest(unittest.TestCase):
         self.assertTrue(line.startswith("tokens 1.2M in (1.2M cached), 35k out; limit five_hour: allowed, 42% used, resets "))
         self.assertTrue(line.endswith(" UTC"))
         self.assertEqual(triage.usage_line(triage.usage_of(None, None)), "tokens 0 in (0 cached), 0 out; no limit reported")
+        week = {"rate_limits": {"seven_day": {"utilization": 23.4, "resets_at": "2026-12-26T01:00:00Z"}}}
+        allowed = {"status": "allowed", "rateLimitType": "seven_day", "resetsAt": 1798246800}
+        self.assertEqual(triage.usage_line(triage.usage_of(None, allowed, week)),
+                         "tokens 0 in (0 cached), 0 out; this week 23% used, resets 2026-12-26 01:00 UTC")
+        self.assertIn("; limit seven_day: rejected", triage.usage_line(triage.usage_of(None, dict(allowed, status="rejected"), week)))
 
     def test_choose_session(self):
         with mock.patch.object(conversation, "read_session_id", return_value=None):

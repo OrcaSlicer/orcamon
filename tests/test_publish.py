@@ -5,7 +5,7 @@ from unittest import mock
 
 from helpers import TempHome, claude_record
 
-from orcamon import common, github, hist, prepare, publish, verify
+from orcamon import common, github, hist, prepare, publish, report, verify
 
 
 class PublishTextTest(unittest.TestCase):
@@ -99,16 +99,29 @@ class PublishMainTest(TempHome):
     def test_dry_run_posts_nothing(self):
         os.environ["ORCAMON_DRY_RUN"] = "1"
         claude_record(42, "7", status="needs_info", comment="### 🤖 orcamon\n\nNeed the 3MF.")
-        with mock.patch.object(publish.subprocess, "run") as sp, mock.patch.object(github, "request") as api:
+        rendered = (b"<h3>orcamon</h3><p>Need the 3MF.</p>", {})
+        with mock.patch.object(publish.subprocess, "run") as sp, \
+                mock.patch.object(github, "request", return_value=rendered) as api:
             self.assertEqual(publish.main([]), 0)
             sp.assert_not_called()
-            api.assert_not_called()
+            # GitHub only renders the preview's Markdown: nothing is posted, reacted to or labelled.
+            self.assertEqual([c.args[:2] for c in api.call_args_list], [("POST", "markdown")])
         with open(os.path.join(common.out_dir(), "comment.md")) as f:
             self.assertIn("Need the 3MF", f.read())
         rec = self.published()
         self.assertTrue(rec["dry_run"])
         self.assertEqual(rec["handled"], ["opened", "111"])  # the next dry run doesn't redo them
-        self.assertEqual(self.read_outputs()["out"], common.out_dir())
+        outputs = self.read_outputs()
+        self.assertEqual(outputs["out"], common.out_dir())
+        with open(outputs["preview"], encoding="utf-8") as f:
+            self.assertIn("<p>Need the 3MF.</p>", f.read())
+        with open(report.summary_path(), encoding="utf-8") as f:
+            summary = f.read()
+        self.assertIn("### orcamon · #42 · dry run", summary)
+        self.assertIn("**needs_info**: the comment below would be posted, with the labels Need more information",
+                      summary)
+        self.assertIn("Need the 3MF.", summary)
+        self.assertIn(report.LINKS_MARK, summary)
 
     def test_no_record_posts_nothing_and_says_so_to_the_maintainer(self):
         claude_record(42, "6")  # another run's
@@ -193,3 +206,47 @@ class VerifyClassifyTest(unittest.TestCase):
     def test_json_prefix(self):
         self.assertEqual(verify._json_prefix('{"passed": false}\ntrailing text'), {"passed": False})
         self.assertIsNone(verify._json_prefix("no json"))
+
+
+class ReportTest(TempHome):
+    PAGE = ('<h3>hi</h3>\n<p><a target="_blank" rel="noopener noreferrer nofollow" '
+            'href="https://camo.githubusercontent.com/abc/def"><img src="https://camo.githubusercontent.com/abc/def" '
+            'alt="the shot" data-canonical-src="https://orcamon.invalid/7-shot.png" style="max-width: 100%;"></a></p>')
+
+    def test_the_preview_holds_the_files(self):
+        shot, video = os.path.join(self.tmp, "7-shot.png"), os.path.join(self.tmp, "7-repro.mp4")
+        for path, data in ((shot, b"PNG"), (video, b"MP4")):
+            with open(path, "wb") as f:
+                f.write(data)
+        body = "### hi\n\n![the shot](./7-shot.png)\n\n**Recording**:\n"
+        with mock.patch.object(github, "request", return_value=(self.PAGE.encode(), {})) as api:
+            page = report.preview_html(body, [shot, video], "OrcaSlicer/OrcaSlicer", 42)
+        self.assertIn("](https://orcamon.invalid/7-shot.png)", api.call_args.args[2]["text"])
+        self.assertIn('<img alt="the shot" src="data:image/png;base64,UE5H">', page)
+        self.assertNotIn("camo.githubusercontent.com", page)
+        self.assertIn('<video controls preload="metadata" src="data:video/mp4;base64,TVA0"></video>', page)
+        with mock.patch.object(github, "request", side_effect=github.GitHubError(500, "down")):
+            self.assertIn("<pre>### hi", report.preview_html(body, [], "OrcaSlicer/OrcaSlicer", 42))
+
+    def test_the_summary_step_adds_the_links(self):
+        text = report.summary_markdown(42, "7", True, {"status": "reproduced", "labels": ["bug"],
+                                                       "body": "hi\n\n![shot](./7-shot.png)"}, "tokens 1k in")
+        self.assertIn("*[shot.png is in the preview]*", text)
+        common.write_text(report.summary_path(), text)
+        out = os.path.join(self.tmp, "summary")
+        os.environ.update(GITHUB_STEP_SUMMARY=out, ORCAMON_PREVIEW_URL="https://github.com/o/r/actions/runs/1/artifacts/2")
+        self.assertEqual(report.main([]), 0)
+        with open(out, encoding="utf-8") as f:
+            shown = f.read()
+        self.assertIn("**[Open the comment with its screenshots and recording]"
+                      "(https://github.com/o/r/actions/runs/1/artifacts/2)**", shown)
+        self.assertNotIn(report.LINKS_MARK, shown)
+
+    def test_an_error_shows_what_claude_found_once_checked(self):
+        claude_record(42, "7", status="error", comment=None, summary="The app didn't start: no display.")
+        result = {}
+        publish.publish(42, "7", "OrcaSlicer/OrcaSlicer", True, result)
+        self.assertEqual((result["status"], result["note"]), ("error", "Nothing to post"))
+        self.assertEqual(result["claude_summary"], "The app didn't start: no display.")
+        self.assertIsNone(publish.checked_note("found sk-ant-oat01-abcdefghijklmnop in a log"))
+        self.assertEqual(publish.checked_note("ask @someone"), "ask @​someone")  # pings nobody

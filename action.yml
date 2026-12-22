@@ -13,7 +13,7 @@ inputs:
     description: The job's token
     default: ${{ github.token }}
   dry-run:
-    description: "true: post nothing; the comment is kept as an artifact to read"
+    description: "true: post nothing; the run's summary shows the comment, with a preview of its files"
     default: "false"
   oses:
     description: The OSes that have orcamon runners, comma-separated (Linux, macOS, Windows)
@@ -117,7 +117,19 @@ runs:
         retention-days: 90
         if-no-files-found: ignore
 
+    # One unzipped file, which opens in the browser: the summary links to it.
+    - name: Keep the dry run's preview
+      id: preview
+      if: always() && inputs.job == 'work' && steps.publish.outputs.preview != ''
+      uses: actions/upload-artifact@v7
+      with:
+        path: ${{ steps.publish.outputs.preview }}
+        archive: false
+        retention-days: 30
+        if-no-files-found: ignore
+
     - name: Keep the dry run's comment
+      id: files
       if: always() && inputs.job == 'work' && steps.publish.outputs.out != ''
       uses: actions/upload-artifact@v7
       with:
@@ -125,3 +137,17 @@ runs:
         path: ${{ steps.publish.outputs.out }}
         retention-days: 30
         if-no-files-found: ignore
+
+    # publish's summary, with the links to the artifacts above. No token here, and the same check of
+    # this action's files as publish's.
+    - name: Summary
+      if: always() && inputs.job == 'work' && steps.prepare.outputs.skip == 'false'
+      shell: bash
+      env:
+        ORCAMON_HOME: ${{ runner.temp }}/om
+        ORCAMON_ACTION_DIGEST: ${{ steps.prepare.outputs.digest }}
+        ORCAMON_PREVIEW_URL: ${{ steps.preview.outputs.artifact-url }}
+        ORCAMON_FILES_URL: ${{ steps.files.outputs.artifact-url }}
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then py=python; else py=$(command -v python3 || command -v python); fi
+        "$py" -I -B -X utf8 -X pycache_prefix="$(mktemp -d)" "$GITHUB_ACTION_PATH/main.py" summary
