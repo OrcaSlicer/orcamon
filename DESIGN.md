@@ -185,7 +185,8 @@ OrcaSlicer's daily auto-close workflow (`scripts/auto-close-issues.ts`, which al
 closes an open issue labelled `bot_cant_reproduce` once the bot's latest not-reproduced comment is
 3 days old, unless the reporter reacted 👎 to it or a person commented after it. It finds the comment
 by the hidden mark `<!-- orcamon:not_reproduced -->` ([labels.py](orcamon/labels.py)). A maintainer's
-`/bot orcamon` rerun posts a new comment, which starts the 3 days again.
+`/bot orcamon` rerun posts a new comment, which starts the 3 days again. On an issue that is closed
+already, the comment has no notice and no mark, so a later reopening isn't closed again by it.
 
 ## Knowledge
 

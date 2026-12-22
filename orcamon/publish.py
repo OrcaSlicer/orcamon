@@ -97,6 +97,16 @@ def close_notice():
             "the problem.")
 
 
+def issue_closed(repo, number):
+    """Whether the issue is closed now, as when a maintainer reruns the bot on one; False when GitHub
+    can't say."""
+    try:
+        issue = github.get(f"repos/{repo}/issues/{number}")
+    except (github.GitHubError, OSError):
+        return False
+    return isinstance(issue, dict) and issue.get("state") == "closed"
+
+
 def leaks(text):
     """Why text must not be posted: it holds something that looks like a credential. Claude's text comes
     after reading untrusted issues, so this is checked, not trusted."""
@@ -200,9 +210,10 @@ def comment_link(repo, number, request_id):
     return f"https://github.com/{repo}/issues/{number}#issuecomment-{request_id}"
 
 
-def compose(record, verify, edir, idir, run, build, repo=None, number=None, commands=()):
+def compose(record, verify, edir, idir, run, build, repo=None, number=None, commands=(), closed=False):
     """(body, attachments) of the comment. Its ./name references become ./<run>-name, the files in
-    evidence/, so the body file must be written there."""
+    evidence/, so the body file must be written there. A closed issue gets no auto-close notice: it
+    would promise to close what is closed already."""
     status = record["status"]
     if status == "out_of_scope":
         return OUT_OF_SCOPE_TEXT, []
@@ -232,7 +243,7 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
         handled = f"handled: {'request' if len(commands) == 1 else 'requests'} {links} · "
     footer = (f"<sub>orcamon · {build or 'nightly'} · {common.this_os()} {common.this_arch()} · {handled}"
               f"maintainers can rerun it with <code>/bot orcamon &lt;instructions&gt;</code></sub>")
-    notice = "\n\n" + close_notice() if status == "not_reproduced" else ""
+    notice = "\n\n" + close_notice() if status == "not_reproduced" and not closed else ""
     body = body[:MAX_BODY - 2000] + notice + "\n\n" + footer
     attachments = [os.path.join(edir, f"{run}-{n}") for n in dict.fromkeys(kept)]
     video = os.path.join(edir, f"{run}-repro.mp4")
@@ -332,8 +343,9 @@ def publish(number, run, repo, dry, result=None):
         common.log(f"status {record['status']}: nothing to post")
         react("-1")
         return 0
+    closed = record["status"] == "not_reproduced" and issue_closed(repo, number)
     body, attachments = compose(record, verify, edir, idir, run, os.environ.get("ORCAMON_BUILD"),
-                                repo, number, commands)
+                                repo, number, commands, closed=closed)
     reason = leaks(body)
     if reason:
         result["note"] = f"Not posting: {reason}"

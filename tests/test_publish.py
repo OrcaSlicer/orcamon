@@ -159,6 +159,19 @@ class ComposeTest(TempHome):
                                        {}, self.edir, self.idir, "7", None)
             self.assertNotIn(labels.CLOSE_MARK, other)
 
+    def test_a_closed_issue_gets_no_close_notice(self):
+        body, _ = publish.compose({"status": "not_reproduced", "comment": "### 🤖 orcamon\n\nNo luck."},
+                                  {}, self.edir, self.idir, "7", None, closed=True)
+        self.assertNotIn(labels.CLOSE_MARK, body)
+        self.assertNotIn("closed automatically", body)
+        self.assertIn("No luck.", body)
+        with mock.patch.object(github, "get", return_value={"state": "closed"}):
+            self.assertTrue(publish.issue_closed("o/r", 7))
+        with mock.patch.object(github, "get", return_value={"state": "open"}):
+            self.assertFalse(publish.issue_closed("o/r", 7))
+        with mock.patch.object(github, "get", side_effect=github.GitHubError(502, "x")):
+            self.assertFalse(publish.issue_closed("o/r", 7))  # unknown: the notice stays
+
 
 class PublishMainTest(TempHome):
     def setUp(self):
