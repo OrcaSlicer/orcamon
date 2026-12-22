@@ -296,13 +296,15 @@ class VerifyRunTest(TempHome):
                    json.dumps({"steps": [{"tool": "app_wait"}, {"tool": "app_state", "expect": {"/tab": {"eq": "x"}}}]}))
         build = builds.Build(make_build(self.cache))
         harness = self.write(os.path.join(self.tmp, "orca_mcp.py"), FAKE_HARNESS)
-        with mock.patch.object(app, "HARNESS", harness):
+        with mock.patch.object(app, "HARNESS", harness), mock.patch.object(verify.time, "sleep") as self.sleep:
             return verify.run(rdir, build, "9")
 
     def test_the_recording_is_encoded_before_the_app_stops(self):
         out = self.verify()
         self.assertEqual((out["outcome"], out["verified"], out["failed_step"]), ("verified", True, 2))
         self.assertEqual(out["video"], "repro.mp4")
+        # The video opens on the app before the replay and stays on it after.
+        self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [verify.LEAD_S, verify.HOLD_S])
 
     def test_a_recording_that_never_ends_keeps_the_verdict(self):
         os.environ["FAKE_ENCODE_HANGS"] = "1"

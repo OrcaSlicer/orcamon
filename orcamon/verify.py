@@ -10,10 +10,15 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 
 from . import app, common, guard
 
 ENCODE_TIMEOUT_S = 600
+# A replay of a few tool calls runs in under a second, so the recording pauses on the app as the replay
+# finds it and as the replay leaves it, long enough for a viewer to see both.
+LEAD_S = 1
+HOLD_S = 3
 
 
 def classify(replay, result):
@@ -88,11 +93,13 @@ def run(rdir, build, mark):
         rec = {"target": "main", "captions": True, "fps": 10, "max_dim": 1600, "max_seconds": 900,
                "encode": True, "codec": "h264", "save_path": os.path.join(rdir, "repro.mkv"), "overwrite": True}
         _harness(["call", "recording_start", json.dumps(rec)], env, 60)
+        time.sleep(LEAD_S)
         rc, stdout, _ = _harness(["run-replay", replay_path, "--out", os.path.join(rdir, "verify")], env, 1200)
         result = _json_prefix(stdout)
         outcome, detail = classify(replay, result)
         out.update(outcome=outcome, detail=detail, verified=outcome == "verified",
                    failed_step=(result or {}).get("failed_step"), steps=len(replay.get("steps") or []))
+        time.sleep(HOLD_S)
         finish_recording(env)
         _harness(["screenshot", os.path.join(rdir, "verify-final.png"), "--target", "main"], env, 60)
     except subprocess.TimeoutExpired as e:
