@@ -23,7 +23,7 @@ import os
 import re
 import sys
 
-from . import cache, common
+from . import builds, cache, common, github
 
 RESERVED = {"trigger", "fetch", "run_start", "guard", "verify", "run_end", "published"}
 MAX_LINE = 100_000
@@ -146,8 +146,8 @@ def not_reproduced_problems(record, run_os, fixed):
     if record.get("missing_info"):
         problems.append("it still asks the reporter for something (missing_info): that is needs_info")
     if record["intermittent"]:
-        problems.append("the bug only shows sometimes, so not seeing it proves little: use needs_info, and ask for "
-                        "what would catch it")
+        problems.append("the bug only shows sometimes, so not seeing it proves little: use needs_info and ask for "
+                        "what would catch it, or cannot_test_here when the report has all of that already")
     if fixed:
         return problems
     if record["tested_with"] == "stand_in":
@@ -159,6 +159,17 @@ def not_reproduced_problems(record, run_os, fixed):
         problems.append(f"the report is from {', '.join(map(str, record['reporter_oses']))} and this run was on "
                         f"{run_os}: use cannot_test_here, or needs_info if the reporter can help")
     return problems
+
+
+def fix_problems(record):
+    """Why the pull request in fixed_by can't stand as the fix; empty when it can. It is checked here, while
+    Claude can still change its verdict and its comment, because the comment says the bug is fixed."""
+    fix = record.get("fixed_by")
+    commit = builds.commit_of(os.environ.get("ORCAMON_BUILD"))
+    if not fix or (commit and github.merged_into(common.repo(), fix, commit)):
+        return []
+    return [f"GitHub doesn't confirm that pull request #{fix} is merged and in this run's build: leave fixed_by out, "
+            "don't call the bug fixed in the comment, and choose the status without it"]
 
 
 def claude_record_problems(record):
@@ -199,7 +210,9 @@ def cli_append(argv=None, stdin=None):
             raise ValueError(f'type "{record["type"]}" is written by the scripts')
         if isinstance(record, dict):
             record = _inline_comment(record, path)
-            problems = claude_record_problems(record) if record.get("type") == "claude" else []
+            problems = []
+            if record.get("type") == "claude":
+                problems = claude_record_problems(record) or fix_problems(record)
             if problems:
                 raise ValueError("the record wasn't added: " + "; ".join(problems) +
                                  " (references/record.schema.json)")

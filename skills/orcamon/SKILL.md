@@ -212,7 +212,7 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
   `gh api repos/OrcaSlicer/OrcaSlicer/pulls/<n> --jq '.merged, .merge_commit_sha'`, then
   `gh api repos/OrcaSlicer/OrcaSlicer/compare/<merge commit>...<build's commit> --jq .status`, which
   says `ahead` or `identical` when it does. Then name it in the comment and put its number in your
-  record's `fixed_by`. The bot checks it again before it lets the issue close.
+  record's `fixed_by`. `hist-append` asks GitHub too, and refuses a fix it can't confirm.
 - A crash is reproduced when the app dies doing the steps: note the step, check `orcamon-app call app_log`.
 
 ## 6. Capture (only when reproduced)
@@ -257,6 +257,7 @@ of your work dir.
   - you tested with the reporter's own file, or with exact steps that need none;
   - this run's OS is one the report is from;
   - the bug isn't one that only shows sometimes (a race, a random crash);
+  - the bug isn't tied to hardware this machine doesn't have (another graphics card or driver, a printer);
   - you have nothing left to ask the reporter.
 
   A merged fix in the build you tested (`fixed_by`, step 5) stands in for the first two.
@@ -264,12 +265,14 @@ of your work dir.
   it didn't happen and one of the conditions above fails in a way the reporter can help with: you had
   only a stand-in, the report doesn't say which OS, or the bug comes and goes (ask for what would catch
   it: a log, a crash report, how often and after what). The issue closes 7 days later if nobody replies,
-  so ask only for what you need, and list it in `missing_info`.
+  so ask only for what you need, and list it in `missing_info`. Never make up a question to fit this
+  status.
 - `cannot_test_here`: only an OS or hardware this machine doesn't have can show it (step 4), and the
-  reporter has nothing to add. Also when it didn't happen here but the report is from another OS.
+  reporter has nothing to add. Also when it didn't happen here and the report is from another OS, or the
+  bug comes and goes and the report already has everything that would help catch it.
 
-`hist-append` refuses a `not_reproduced` record that breaks these conditions, and says which. Then pick
-the status that fits, and rewrite the comment from that status's template; never bend the record's
+`hist-append` refuses a `not_reproduced` record whose facts break these conditions, and says which; the
+hardware is yours to check. Then pick the status that fits, and rewrite the comment from that status's template; never bend the record's
 facts to fit the verdict.
 
 Write the comment to `<work dir>/comment.md`, from the template for the status in
