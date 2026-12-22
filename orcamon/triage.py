@@ -56,14 +56,15 @@ def choose_session(idir, triggers):
 # ---- Claude --------------------------------------------------------------------------------------
 
 def claude_env(issue, run, rdir, build):
-    env = common.without(os.environ, common.GITHUB_SECRETS + STEP_FILES)
+    # Never CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: it turns Claude Code's command sandbox on whatever the
+    # settings say, and OrcaSlicer's headless screen and Chrome can't start in that sandbox.
+    env = common.without(os.environ, common.GITHUB_SECRETS + STEP_FILES + ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",))
     if app.display_args():
         for var in ("DISPLAY", "WAYLAND_DISPLAY"):
             env.pop(var, None)  # the app runs on a private headless screen, never on a desktop
     env.update(ORCAMON_ISSUE=str(issue), ORCAMON_RUN_ID=str(run), ORCAMON_RUN_DIR=rdir, ORCAMON_MARK=str(run),
                ORCAMON_BUILD=build.name, ORCAMON_HOME=common.home(), CLAUDE_CONFIG_DIR=common.claude_dir(),
-               ORCA_MCP_SESSION=os.path.join(rdir, "orca", "session.json"),
-               CLAUDE_CODE_SUBPROCESS_ENV_SCRUB="1", ORCAMON_OS=common.this_os(),
+               ORCA_MCP_SESSION=os.path.join(rdir, "orca", "session.json"), ORCAMON_OS=common.this_os(),
                ORCAMON_PYTHON=sys.executable, PYTHONUTF8="1",  # Claude's own scripts read and write UTF-8 too
                PATH=common.bin_dir() + os.pathsep + env.get("PATH", ""))
     return env

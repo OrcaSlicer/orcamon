@@ -60,6 +60,14 @@ class TriageTest(TempHome):
         self.assertIn("CLAUDE_CODE_OAUTH_TOKEN", seen)  # Claude's own
         self.assertIn("ORCAMON_PYTHON", seen)
 
+    def test_claude_code_keeps_its_sandbox_off(self):
+        os.environ["CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"] = "1"  # would force the sandbox on
+        self.run_once("4")
+        with open(os.path.join(common.issue_dir(9), "env.log")) as f:
+            self.assertNotIn("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", json.load(f))
+        with open(os.path.join(common.action_dir(), "claude", "settings.json"), encoding="utf-8") as f:
+            self.assertIs(json.load(f)["sandbox"]["enabled"], False)
+
     def test_what_claude_writes_to_the_step_files_is_wiped(self):
         env_file = self.write(os.path.join(self.tmp, "set_env"), "")
         os.environ.update(GITHUB_ENV=env_file, FAKE_STEP_FILE=env_file)

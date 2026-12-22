@@ -161,9 +161,8 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
 
 ## Security
 
-- **Claude never holds a GitHub token.** The triage step refuses to start with one. Inside Actions,
-  Claude Code also scrubs credentials from its tools' environment. Claude does hold its own token,
-  which a prompt-injected run could leak. It's a token of its own (`CLAUDE_CODE_OAUTH_TOKEN_ORCAMON`),
+- **Claude never holds a GitHub token.** The triage step refuses to start with one. Claude does hold
+  its own token, which its commands can read, so a prompt-injected run could leak it. It's a token of its own (`CLAUDE_CODE_OAUTH_TOKEN_ORCAMON`),
   so revoking it leaves the dedup workflow alone.
 - **What publish trusts:** only prepare's step outputs, which the runner keeps out of Claude's reach,
   and files it checks against prepare's digests (its own code, gh). Claude can't pass variables to it
