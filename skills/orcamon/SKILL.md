@@ -20,7 +20,7 @@ inputs/              the reporter's files, ready to load (inputs/.originals/: as
 
 **This session is the issue's own.** Every run of the bot on this issue resumes it, possibly on another
 machine. If you remember earlier runs, this is a new one: the app you used is closed, files from those
-runs are gone (what you posted is in the `published` records and the thread), and things may have
+runs are gone (what the bot posted is in the thread and its `published` records), and things may have
 changed (new comments, new files, a newer nightly, a maintainer's instructions). Don't redo what you
 already settled unless asked or something changed; do say what changed.
 
@@ -49,6 +49,8 @@ Follow the steps in order. Steps 3 and 4 may end the run early; step 7 always ru
   - `fetch`: what changed since the last run (new or edited comments, new files).
   - In a new session (you don't remember earlier runs), read the whole file: `claude` records are what
     earlier sessions concluded, `published` what the bot posted.
+  - A `published` record with `"dry_run": true` was never posted: a maintainer tried the bot without
+    posting, so the reporter and the thread have never seen that comment.
 - Read `knowledge/INDEX.md`, and whatever it points to that fits this issue.
 
 ## 2. Read
@@ -187,8 +189,9 @@ subfolder, which is not kept.
 Write the comment to `<work dir>/comment.md`, from the template for the status in
 `references/comment-<status>.md`. Reference your screenshots as `![what it shows](./name.png)`; put
 `<!-- replay -->` where the replay block goes. Write for the reporter and maintainers: short,
-concrete, no speculation about the cause unless you saw it. In a resumed session, say what is new
-since the bot's last comment.
+concrete, no speculation about the cause unless you saw it. If the bot has commented on the issue
+before, say what is new since that comment. Never refer to a dry run's comment, which nobody saw:
+write as if it didn't exist.
 
 - State only what you checked. "The bot couldn't download the model (the site needs a login)" if you
   tried; nothing about it if you didn't.
