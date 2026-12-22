@@ -66,8 +66,8 @@ The artifact holds `hist_<N>.jsonl` (the issue's story, one record per line), `s
 session's files. It holds no attachments, which are downloaded again, and no screenshots, which are in
 the comments. Before upload, anything that looks like a credential is redacted, along with the value of
 every token in the environment. If any remains (say, in a binary file), nothing is uploaded and the next
-run starts a new session from the history. The artifact is kept 90 days, the maximum for a public repo;
-after that a run starts a new session.
+run starts a new session from the history. The artifact is kept for the repository's artifact retention
+(OrcaSlicer's is 60 days; 90 at most for a public repo); after that a run starts a new session.
 
 Anyone signed in to GitHub can download a public repo's artifacts. The transcript holds the issue's
 text and what the bot did on the runner, nothing more.

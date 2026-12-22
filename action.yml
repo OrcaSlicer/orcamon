@@ -108,13 +108,13 @@ runs:
         if [ "$RUNNER_OS" = Windows ]; then py=python; else py=$(command -v python3 || command -v python); fi
         "$py" -I -B -X utf8 -X pycache_prefix="$(mktemp -d)" "$GITHUB_ACTION_PATH/main.py" publish
 
+    # Kept as long as the repository keeps artifacts: its retention setting is also its longest allowed.
     - name: Keep the conversation for the next run
       if: always() && inputs.job == 'work' && steps.publish.outputs.conversation != ''
       uses: actions/upload-artifact@v7
       with:
         name: orcamon-conversation-${{ steps.prepare.outputs.issue }}
         path: ${{ steps.publish.outputs.conversation }}
-        retention-days: 90
         if-no-files-found: ignore
 
     # One unzipped file, which opens in the browser: the summary links to it.
