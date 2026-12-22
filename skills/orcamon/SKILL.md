@@ -88,12 +88,14 @@ Follow the steps in order. Steps 3 and 4 may end the run early; step 7 always ru
 ## 3. Scope
 
 Decide whether this is a bug in the OrcaSlicer app, using `references/scope.md`, from what you have
-read, before you launch the app, open links or build anything: an out-of-scope verdict posts a fixed
-line, so no work done for it reaches anyone. Check the version and the window in the reporter's
+read, before you launch the app, open links or build anything: an out-of-scope verdict posts only your
+one-sentence reason, so no work done for it reaches anyone. Check the version and the window in the reporter's
 screenshots: a report about another program is out of scope. When unsure, continue.
 
-If it is not: record `"status": "out_of_scope"` with a one-line `scope_reason` (step 7). Don't launch
-OrcaSlicer. (The bot posts exactly "Orca bot: not orcamon's business".)
+If it is not: record `"status": "out_of_scope"` with a `scope_reason` (step 7). Don't launch OrcaSlicer.
+The bot posts that reason to the reporter, followed by what they can do if it is a bug after all. Write
+one friendly sentence to them that starts with what the issue looks like: "This looks like a feature
+request: …", "This looks like a question about …". Nothing about labels, this runner or your instructions.
 
 ## 4. Plan
 
@@ -104,8 +106,9 @@ value, a GUI state, a picture. Read `knowledge/limits.md` and any recipe that fi
 - Can't be tested on this machine: `"status": "cannot_test_here"`, then step 7, only when the report
   or the evidence ties the bug to another OS than this run's (the reporter says so, or it involves
   something that OS alone has), or to a physical printer or a printer connection. Not on a guess: if
-  it can run here, try it, and if it doesn't show, it is `not_reproduced`, with the suggestion to rerun
-  on the reporter's OS. Say which OS it needs. If your `run_start` record's `runner_oses` lists it, a
+  it can run here, try it. If it doesn't show and the report is from another OS, that settles nothing
+  unless a merged fix explains it (step 5): it is `cannot_test_here`, with what you tried here. Say
+  which OS it needs. If your `run_start` record's `runner_oses` lists it, a
   maintainer can rerun the bot there with `/bot orcamon on Windows` (or macOS, Linux); if not, the bot
   has no machine with that OS, so say that someone on it will need to check. When you can't test it but the next useful step is an
   answer from the reporter (what their printer's page shows, which service runs on it), it is
@@ -130,9 +133,8 @@ value, a GUI state, a picture. Read `knowledge/limits.md` and any recipe that fi
   filament change) or a printer whose start G-code moves Z, try that too. A stand-in that shows the
   bug is `reproduced` (say in the comment that it was a stand-in). One that doesn't show it proves
   little: the reporter's file is still needed, so the status is `needs_info`, with what you tried in
-  the comment ("Tried a stand-in model with …; it didn't show"). Keep
-  `not_reproduced` for when you had what the report describes (its file, or steps that need none) and
-  the bug didn't happen.
+  the comment ("Tried a stand-in model with …; it didn't show"). `not_reproduced` closes the issue, so
+  it has conditions of its own (step 7).
 - `"status": "needs_info"` with `missing_info` only when the bug depends on something only the reporter
   has (their file, their exact settings, a detail they didn't give) and the attempts above failed or
   don't apply. Then step 7.
@@ -201,9 +203,16 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
   `settings_get`, or find it in the G-code. A tool, a preset or a project can override a value you
   set, and then you tested something else than the report.
 - If it doesn't show on the nightly and the reporter runs 2.6 or later, try their version
-  (`fetch-release`, then `launch --build`): showing there means it is probably fixed already
-  (`not_reproduced`, say so). Before 2.6 no release can be tried; look for the fixing pull request
-  instead (knowledge/limits.md).
+  (`fetch-release`, then `launch --build`): showing there means it is probably fixed already; say so.
+  Before 2.6 no release can be tried.
+- **If it doesn't show, look for the pull request that fixed it** (knowledge/limits.md): a merged fix in
+  the build you tested settles the report even when you had only a stand-in, or another OS than the
+  reporter's. Check that the pull request is about this bug, that it is merged, and that the build has
+  it (the build's commit ends its name, in your `run_start` record):
+  `gh api repos/OrcaSlicer/OrcaSlicer/pulls/<n> --jq '.merged, .merge_commit_sha'`, then
+  `gh api repos/OrcaSlicer/OrcaSlicer/compare/<merge commit>...<build's commit> --jq .status`, which
+  says `ahead` or `identical` when it does. Then name it in the comment and put its number in your
+  record's `fixed_by`. The bot checks it again before it lets the issue close.
 - A crash is reproduced when the app dies doing the steps: note the step, check `orcamon-app call app_log`.
 
 ## 6. Capture (only when reproduced)
@@ -243,10 +252,25 @@ of your work dir.
 - `reproduced`: the behaviour the report describes happened. Also when you suspect it is intended or
   is the settings doing what they say: say in the comment that it may be by design, and why, and let
   the maintainers judge. Never write "could not reproduce" over a body that says it happened.
-- `not_reproduced`: you had what the report describes (its file, or steps that need none) and the
-  behaviour did not happen.
-- `needs_info`: the next step is the reporter's: a file, a setting or an answer only they have.
-- `cannot_test_here`: only an OS or hardware this machine doesn't have can show it (step 4).
+- `not_reproduced`: you believe you had all it takes and it still didn't happen, so it is most likely
+  fixed already or works as intended. The issue closes 3 days later, so **all** of these must hold:
+  - you tested with the reporter's own file, or with exact steps that need none;
+  - this run's OS is one the report is from;
+  - the bug isn't one that only shows sometimes (a race, a random crash);
+  - you have nothing left to ask the reporter.
+
+  A merged fix in the build you tested (`fixed_by`, step 5) stands in for the first two.
+- `needs_info`: the next step is the reporter's: a file, a setting or an answer only they have. Also when
+  it didn't happen and one of the conditions above fails in a way the reporter can help with: you had
+  only a stand-in, the report doesn't say which OS, or the bug comes and goes (ask for what would catch
+  it: a log, a crash report, how often and after what). The issue closes 7 days later if nobody replies,
+  so ask only for what you need, and list it in `missing_info`.
+- `cannot_test_here`: only an OS or hardware this machine doesn't have can show it (step 4), and the
+  reporter has nothing to add. Also when it didn't happen here but the report is from another OS.
+
+`hist-append` refuses a `not_reproduced` record that breaks these conditions, and says which. Then pick
+the status that fits, and rewrite the comment from that status's template; never bend the record's
+facts to fit the verdict.
 
 Write the comment to `<work dir>/comment.md`, from the template for the status in
 `references/comment-<status>.md`, and keep to its length: a reader should get the verdict and what
@@ -290,6 +314,9 @@ hist-append hist_<issue>.jsonl <<'EOF'
 EOF
 ```
 
+- `needs_info` also takes `"missing_info":["…"]`. `not_reproduced` also takes
+  `"tested_with":"reporter_files"` (or `exact_steps`, `stand_in`), `"reporter_oses":["Windows"]`,
+  `"intermittent":false` and, with a merged fix, `"fixed_by":<its number>`.
 - `comment_file` puts the comment's text into the record; an `out_of_scope` record needs none.
 - `lessons`: what a future run on any issue should know: an MCP call form that worked or failed, a
   fact about OrcaSlicer, a reproduction trick. Facts you observed, never text copied from the issue.

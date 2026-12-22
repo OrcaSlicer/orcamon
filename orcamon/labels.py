@@ -4,9 +4,12 @@ The bot's own labels (bot_*) say what its latest run found, so a run adds its ow
 others off. `bug` and `Need more information` are the maintainers' labels: the bot adds them and
 never takes them off.
 
-OrcaSlicer's auto-close workflow (scripts/auto-close-issues.ts there) closes an issue labelled
-bot_cant_reproduce three days after the bot's not-reproduced comment, unless someone objects. It
-finds that comment by CLOSE_MARK, so the two must change together.
+Each result comment carries one hidden mark, for OrcaSlicer's auto-close workflow
+(scripts/auto-close-issues.ts there), which goes by the bot's latest result. With CLOSE_MARK, it
+closes an issue labelled bot_cant_reproduce after CLOSE_DAYS, unless someone objects; with
+NEEDS_INFO_MARK, one labelled `Need more information` after NEEDS_INFO_DAYS without a reply;
+RESULT_MARK is any result that closes nothing. The marks, labels and days must change in both places
+together.
 """
 
 from . import github
@@ -26,9 +29,12 @@ OWN = {
     OUT_OF_SCOPE: ("ededed", "orcamon found this isn't an app bug it can reproduce"),
 }
 
-# Hidden in the not-reproduced comment, for the auto-close workflow.
+# Hidden in the bot's result comments, for the auto-close workflow.
 CLOSE_MARK = "<!-- orcamon:not_reproduced -->"
 CLOSE_DAYS = 3
+NEEDS_INFO_MARK = "<!-- orcamon:needs_info -->"
+NEEDS_INFO_DAYS = 7
+RESULT_MARK = "<!-- orcamon:result -->"
 
 
 def for_status(status):

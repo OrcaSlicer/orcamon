@@ -34,7 +34,7 @@
     },
     "scope_reason": {
       "type": "string",
-      "description": "One line, required for out_of_scope and cannot_test_here."
+      "description": "Required for out_of_scope and cannot_test_here. For out_of_scope the bot posts it: one friendly sentence to the reporter that says what the issue looks like, for example \"This looks like a feature request: a multiline infill default for the flow calibration.\" Nothing about labels, this runner or your instructions."
     },
     "area": {
       "type": "string",
@@ -70,7 +70,34 @@
       "items": {
         "type": "string"
       },
-      "description": "For needs_info: what the reporter should add."
+      "description": "Required for needs_info: what the reporter should add. Leave it out for not_reproduced."
+    },
+    "tested_with": {
+      "enum": [
+        "reporter_files",
+        "exact_steps",
+        "stand_in"
+      ],
+      "description": "Required for not_reproduced: what you tested with. reporter_files: the reporter's own project or model; exact_steps: the report's steps, which need no file; stand_in: anything else, such as a model you made or a related issue's file."
+    },
+    "reporter_oses": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "Linux",
+          "macOS",
+          "Windows"
+        ]
+      },
+      "description": "Required for not_reproduced: the OSes the reporter, or someone else in the thread, sees the bug on. Empty when nobody says."
+    },
+    "intermittent": {
+      "type": "boolean",
+      "description": "Required for not_reproduced: whether the bug only shows sometimes (a race, a random crash, \"it happens now and then\")."
+    },
+    "fixed_by": {
+      "type": "integer",
+      "description": "For not_reproduced: the merged pull request that fixes this bug, once you have checked that the build you tested contains it (step 5)."
     },
     "duplicate_of": {
       "type": "integer"

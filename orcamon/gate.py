@@ -2,8 +2,8 @@
 
 - A new issue: skipped quietly when it's a pull request, a bot's, locked or already closed. Otherwise
   Haiku, with no tools, reads it and says whether it may be an app bug. When it says no, the gate posts
-  "Orca bot: not orcamon's business" and labels the issue bot_out_of_scope, so the reporter knows the
-  bot saw it; a maintainer who disagrees comments `/bot orcamon`.
+  Haiku's reason (texts.out_of_scope) and labels the issue bot_out_of_scope, so the reporter knows the
+  bot saw it and why it did nothing; a maintainer who disagrees comments `/bot orcamon`.
 - `/bot orcamon …`: from someone with write access or above (ORCAMON_ALLOW_TRIAGE=1 lets the triage
   role in too), checked through the API. The gate reacts 👀; no Haiku.
 - workflow_dispatch with an issue number: a maintainer starting a run from the Actions page. With its
@@ -23,10 +23,9 @@ import re
 import subprocess
 import tempfile
 
-from . import common, github, labels, tools
+from . import common, github, labels, texts, tools
 
 BOT_COMMAND = re.compile(r"^\s*/bot\s+orcamon\b", re.I)
-OUT_OF_SCOPE_TEXT = "Orca bot: not orcamon's business"
 GATE_MODEL = "claude-haiku-5-5"
 OS_WORDS = {"linux": "Linux", "macos": "macOS", "mac os": "macOS", "osx": "macOS", "os x": "macOS", "mac": "macOS",
             "windows": "Windows", "win": "Windows"}
@@ -98,7 +97,7 @@ def parse_answer(stdout):
             answer = None
     if not isinstance(answer, dict) or not isinstance(answer.get("run"), bool):
         return None
-    return answer["run"], str(answer.get("reason") or "")[:300]
+    return answer["run"], str(answer.get("reason") or "")[:1000]
 
 
 def ask_haiku(issue):
@@ -156,7 +155,7 @@ def decide(event_name, payload, repo):
             out["reason"] = "the issue is closed"
         else:
             run, reason = ask_haiku(issue)
-            out.update(run=run, reason=reason, post=None if run else OUT_OF_SCOPE_TEXT,
+            out.update(run=run, reason=reason, post=None if run else texts.out_of_scope(reason),
                        os=choose_os(issue_oses(issue.get("body")), None, available_oses()))
         return out
     if event_name == "issue_comment":

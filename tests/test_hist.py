@@ -55,7 +55,7 @@ class HistTest(TempHome):
         with open(os.path.join(work, "comment.md"), "w", encoding="utf-8") as f:
             f.write("### 🤖 orcamon\n\nA \"quoted\" comment.\n")
         record = json.dumps({"type": "claude", "status": "needs_info", "classification": "bug", "summary": "s",
-                             "comment_file": ".work/7/comment.md"})
+                             "missing_info": ["the project file"], "comment_file": ".work/7/comment.md"})
         self.assertEqual(hist.cli_append([self.path()], io.StringIO(record)), 0)
         rec = hist.read(self.path())[-1]
         self.assertEqual(rec["comment"], "### 🤖 orcamon\n\nA \"quoted\" comment.\n")
@@ -77,6 +77,34 @@ class HistTest(TempHome):
         self.assertIn("classification must be one of bug, crash", "; ".join(
             hist.claude_record_problems({**base, "classification": "gui"})))
         self.assertEqual(hist.claude_record_problems(dict(base, status="error", extra="kept")), [])
+
+    def test_needs_info_says_what_is_missing(self):
+        rec = {"type": "claude", "status": "needs_info", "classification": "bug", "summary": "s", "comment": "c"}
+        self.assertIn("missing_info", hist.claude_record_problems(rec)[0])
+        self.assertEqual(hist.claude_record_problems(dict(rec, missing_info=["the project file"])), [])
+
+    def test_not_reproduced_takes_all_that_settles_the_report(self):
+        here, other = common.this_os(), next(o for o in common.OSES if o != common.this_os())
+        settled = {"type": "claude", "status": "not_reproduced", "classification": "bug", "summary": "s",
+                   "comment": "c", "tested_with": "reporter_files", "reporter_oses": [here], "intermittent": False}
+
+        def problems(**change):
+            return "; ".join(hist.claude_record_problems({**settled, **change}))
+        self.assertEqual(problems(), "")
+        self.assertEqual(problems(tested_with="exact_steps", reporter_oses=[other, here]), "")
+        self.assertIn("missing_info", problems(missing_info=["the project file"]))
+        self.assertIn("only shows sometimes", problems(intermittent=True))
+        self.assertIn("stand-in", problems(tested_with="stand_in"))
+        self.assertIn(f"from {other} and this run was on {here}", problems(reporter_oses=[other]))
+        self.assertIn("doesn't say which OS", problems(reporter_oses=[]))
+        for key in ("tested_with", "reporter_oses", "intermittent"):
+            rec = {k: v for k, v in settled.items() if k != key}
+            self.assertEqual(hist.claude_record_problems(rec), [f"a not_reproduced record needs {key}"])
+        self.assertIn("intermittent must be a boolean", problems(intermittent="no"))
+        # A merged fix in the build stands in for the reporter's file and OS, but not for the rest.
+        self.assertEqual(problems(fixed_by=5, tested_with="stand_in", reporter_oses=[other]), "")
+        self.assertIn("only shows sometimes", problems(fixed_by=5, intermittent=True))
+        self.assertIn("missing_info", problems(fixed_by=5, missing_info=["x"]))
 
     def test_cli_refuses_a_symlink_out_of_the_data_folder(self):
         os.makedirs(os.path.dirname(self.path()))

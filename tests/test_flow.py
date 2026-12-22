@@ -8,7 +8,7 @@ from unittest import mock
 
 from helpers import TempHome
 
-from orcamon import common, conversation, gate, github, hist, labels, pending
+from orcamon import common, conversation, gate, github, hist, labels, pending, texts
 
 FORM = """### Is there an existing issue for this problem?
 
@@ -74,7 +74,8 @@ class GateTest(TempHome):
         self.assertEqual((out["run"], out["os"], out["post"]), (True, "Windows", None))
         with mock.patch.object(gate, "ask_haiku", return_value=(False, "a feature request")):
             out = gate.decide("issues", {"action": "opened", "issue": self.ISSUE}, "o/r")
-        self.assertEqual((out["run"], out["post"]), (False, "Orca bot: not orcamon's business"))
+        self.assertFalse(out["run"])
+        self.assertIn("\n\na feature request.\n\n", out["post"])
 
     def dispatch(self, gate_box, haiku):
         payload = {"inputs": {"issue": "7", **({"gate": gate_box} if gate_box is not None else {})}}
@@ -143,7 +144,7 @@ class GateTest(TempHome):
                 mock.patch.object(github, "comment") as comment, \
                 mock.patch.object(labels, "apply") as apply:
             self.assertEqual(gate.main([]), 0)
-        comment.assert_called_once_with("OrcaSlicer/OrcaSlicer", 7, "Orca bot: not orcamon's business")
+        comment.assert_called_once_with("OrcaSlicer/OrcaSlicer", 7, texts.out_of_scope("a question"))
         apply.assert_called_once_with("OrcaSlicer/OrcaSlicer", 7, [], ["bot_out_of_scope"], [])
         self.assertEqual(self.read_outputs()["run"], "false")
 

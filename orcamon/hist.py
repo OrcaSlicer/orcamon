@@ -109,6 +109,7 @@ def _inline_comment(record, hist_path):
 TYPES = {"string": lambda v: isinstance(v, str),
          "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
          "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+         "boolean": lambda v: isinstance(v, bool),
          "array": lambda v: isinstance(v, list),
          "object": lambda v: isinstance(v, dict)}
 
@@ -133,6 +134,33 @@ def _value_problems(key, value, spec):
     return []
 
 
+def not_reproduced_problems(record, run_os, fixed):
+    """Why "it didn't happen here" doesn't settle the report; empty when it does. An issue closes on this
+    verdict, so it takes the reporter's file or exact steps, on an OS the report is from. A merged fix
+    that is in the tested build (fixed) stands in for both: then not seeing the bug is what's expected.
+    A bug that only shows sometimes, or a question still open for the reporter, is never settled."""
+    missing = [key for key in ("tested_with", "reporter_oses", "intermittent") if key not in record]
+    if missing:
+        return [f"a not_reproduced record needs {key}" for key in missing]
+    problems = []
+    if record.get("missing_info"):
+        problems.append("it still asks the reporter for something (missing_info): that is needs_info")
+    if record["intermittent"]:
+        problems.append("the bug only shows sometimes, so not seeing it proves little: use needs_info, and ask for "
+                        "what would catch it")
+    if fixed:
+        return problems
+    if record["tested_with"] == "stand_in":
+        problems.append("only a stand-in was tested, so the reporter's file or exact steps are still needed: "
+                        "use needs_info")
+    if not record["reporter_oses"]:
+        problems.append("the report doesn't say which OS it is from: use needs_info, and ask")
+    elif run_os not in record["reporter_oses"]:
+        problems.append(f"the report is from {', '.join(map(str, record['reporter_oses']))} and this run was on "
+                        f"{run_os}: use cannot_test_here, or needs_info if the reporter can help")
+    return problems
+
+
 def claude_record_problems(record):
     """What makes Claude's record wrong, by record.schema.json and the rules its descriptions give for
     each status; empty when it is right. Keys the schema doesn't name are allowed."""
@@ -149,6 +177,10 @@ def claude_record_problems(record):
             problems.append(f"a {status} record needs a summary")
         if not str(record.get("comment") or "").strip():
             problems.append(f"a {status} record needs its comment (comment_file)")
+    if status == "needs_info" and not record.get("missing_info"):
+        problems.append("a needs_info record needs missing_info: what the reporter should add")
+    if status == "not_reproduced" and not problems:
+        problems += not_reproduced_problems(record, common.this_os(), fixed=bool(record.get("fixed_by")))
     return problems
 
 

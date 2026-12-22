@@ -11,12 +11,13 @@ Windows on the runner's desktop.
 - **Another OS's behaviour** (native dialogs, Metal or DirectX rendering, installer issues): on a run
   of another OS, `cannot_test_here`, naming the OS it needs, unless the report suggests it also
   happens on this run's OS.
-- **GPU-driver specific rendering**: only one GPU here; say so if it doesn't show.
+- **GPU-driver specific rendering**: only one GPU here; say so if it doesn't show, and ask for the
+  reporter's GPU and driver if the report doesn't give them (`needs_info`).
 - **Releases before 2.6**: OrcaSlicer's MCP server first ships in 2.6, so only nightlies can be tested.
   `orcamon-app fetch-release` refuses older releases and the reporter's version can't be tried. Don't
   download one yourself. To see whether a bug is fixed already, look for
   the fix PR in the issue's timeline
-  (`gh api repos/OrcaSlicer/OrcaSlicer/issues/<n>/timeline`) and compare its merge
-  date with the nightly's. (8 runs, among them #18230, #18440, #18540)
+  (`gh api repos/OrcaSlicer/OrcaSlicer/issues/<n>/timeline`) and check that the nightly
+  contains its merge commit (step 5 of the skill). (8 runs, among them #18230, #18440, #18540)
 - **Building OrcaSlicer from source and its developer tools**: runs use prebuilt nightlies. `out_of_scope`.
   (#18425, #18454)

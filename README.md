@@ -3,9 +3,12 @@
 OrcaSlicer's issue bot. When an issue is opened, it tries to reproduce the bug on the latest nightly
 build and comments with what it found: the steps it took, screenshots, a recording, and a replay
 anyone can run. A bug it reproduces gets the labels `bug` and `bot_verified`. One it can't reproduce
-gets `bot_cant_reproduce`, and closes after 3 days unless the reporter objects or someone replies. One
-it can't test on its machines (another OS, a printer) gets `bot_cant_test`. An issue that isn't an app
-bug (a feature request, a question) gets `bot_out_of_scope` and "Orca bot: not orcamon's business".
+gets `bot_cant_reproduce`, and closes after 3 days unless the reporter objects or someone replies. The
+bot says so only when it had the reporter's file or exact steps and tested on the reporter's OS, or when
+a merged fix is in the nightly it tested. When it needs something from the reporter, it asks and adds
+`Need more information`, and the issue closes after 7 days without a reply. One it can't test on its
+machines (another OS, a printer) gets `bot_cant_test`. An issue that isn't an app bug (a feature request,
+a question) gets `bot_out_of_scope` and a comment saying why, and stays open for the maintainers.
 
 ## Commands
 

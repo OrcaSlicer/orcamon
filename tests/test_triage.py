@@ -38,7 +38,7 @@ class TriageTest(TempHome):
         self.assertEqual(self.run_once("4"), 0)
         (args,) = self.args_log()
         self.assertIn("/orcamon 9 .work/4", args)
-        self.assertIn("--model claude-opus-5-5 --effort medium", args)
+        self.assertIn("--model claude-opus-5-6 --effort medium", args)
         self.assertIn("--strict-mcp-config", args)
         recs = hist.read(hist.path_for(9))
         self.assertEqual([r["type"] for r in recs], ["run_start", "claude", "run_end"])

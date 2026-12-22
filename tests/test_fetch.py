@@ -48,7 +48,7 @@ https://github.com/OrcaSlicer/OrcaSlicer/pull/18433 and colour #ffffff, #12, iss
             {"id": 2, "user": {"login": "b"}, "author_association": "NONE", "body": "edited later",
              "created_at": "2026-12-02T00:00:00Z", "updated_at": "2026-12-10T00:00:00Z"},
             {"id": 3, "user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE",
-             "body": "Orca bot: not orcamon's business", "created_at": "2026-12-11T00:00:00Z", "updated_at": None}]
+             "body": "### 🤖 orcamon: not a bug the bot can test", "created_at": "2026-12-11T00:00:00Z", "updated_at": None}]
         md = fetch.render_issue(issue, comments, common.parse_iso("2026-12-05T00:00:00Z"))
         self.assertIn("comment 1\n", md.replace(" · comment 1", "comment 1\n", 1))
         self.assertIn("· EDITED · comment 2", md)
