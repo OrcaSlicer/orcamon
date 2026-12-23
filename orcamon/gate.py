@@ -82,7 +82,9 @@ def prompt(issue):
 
 
 def parse_answer(stdout):
-    """(run, reason) from `claude -p --output-format json` with a JSON schema, or None."""
+    """(run, reason) from `claude -p --output-format json` with a JSON schema, or None. The reason is one
+    clean line, as it goes to the public log and summary: a line starting with :: there is a command to
+    the runner."""
     try:
         result = json.loads(stdout)
     except ValueError:
@@ -97,7 +99,7 @@ def parse_answer(stdout):
             answer = None
     if not isinstance(answer, dict) or not isinstance(answer.get("run"), bool):
         return None
-    return answer["run"], str(answer.get("reason") or "")[:1000]
+    return answer["run"], " ".join(texts.clean_text(str(answer.get("reason") or "")).split())[:1000]
 
 
 def ask_haiku(issue):

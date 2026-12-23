@@ -125,6 +125,11 @@ class GateTest(TempHome):
         self.assertIsNone(gate.parse_answer(json.dumps({"result": "I think so"})))
         self.assertIsNone(gate.parse_answer("not json"))
 
+    def test_the_reason_is_one_clean_line(self):
+        reason = "A question.\n::error::planted\r\nSee https://evil.example/x, @someone"
+        self.assertEqual(gate.parse_answer(json.dumps({"structured_output": {"run": False, "reason": reason}})),
+                         (False, "A question. ::error::planted See (link removed), @\u200bsomeone"))
+
     def test_haiku_failing_lets_the_issue_run(self):
         with mock.patch("orcamon.tools.claude", return_value="/nonexistent/claude"):
             run, reason = gate.ask_haiku(self.ISSUE)

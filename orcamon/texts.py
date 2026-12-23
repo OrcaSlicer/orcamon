@@ -11,6 +11,8 @@ import textwrap
 from . import common, labels
 
 ALLOWED_LINK = re.compile(r"^https://github\.com/(OrcaSlicer/|user-attachments/)")
+# What GitHub turns into a link: an address with a scheme, without one (//host) or starting with www.
+ADDRESS = re.compile(r"(?:(?:https?:)?//|www\.)[^\s)<>\]]+", re.I)
 MAX_REASON = 300
 
 
@@ -20,7 +22,8 @@ def clean_text(text):
     """No @mentions (nobody gets pinged by the bot), links only to OrcaSlicer's GitHub, and none of the
     bot's own hidden marks, which decide whether an issue closes."""
     text = re.sub(r"<!--\s*orcamon:.*?-->", "", text, flags=re.S)
-    text = re.sub(r"(?<![\w`/])@(?=[A-Za-z0-9])", "@\u200b", text)
+    # In code too, as a stray backtick only looks like the start of code; not in an email address.
+    text = re.sub(r"(?<![A-Za-z0-9])@(?=[A-Za-z0-9])", "@\u200b", text)
 
     def md_link(m):
         return m.group(0) if ALLOWED_LINK.match(m.group(2)) else m.group(1)
@@ -29,7 +32,7 @@ def clean_text(text):
     def bare(m):
         url = m.group(0).rstrip(".,;:!?")
         return m.group(0) if ALLOWED_LINK.match(url) else "(link removed)" + m.group(0)[len(url):]
-    return re.sub(r"(?<![(\w])https?://[^\s)<>\]]+", bare, text)
+    return ADDRESS.sub(bare, text)
 
 
 def leaks(text):
