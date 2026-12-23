@@ -17,6 +17,12 @@ inputs:
       A GitHub App token that can only read (actions/create-github-app-token), for Claude's lookups on
       GitHub with gh. Empty: Claude does without them
     default: ""
+  upload-token:
+    description: >-
+      A person's token for uploading the comment's screenshots and recordings, best a fine-grained one for
+      this repository with only Issues read and write. GitHub's attachment storage refuses a workflow's
+      and an App's. Empty: the comment goes up without them
+    default: ""
   dry-run:
     description: "true: post nothing; the run's summary shows the comment, with a preview of its files"
     default: "false"
@@ -106,13 +112,12 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         ORCAMON_READ_TOKEN: ${{ inputs.read-token }}  # so that it is blanked out of what publish keeps
+        ORCAMON_UPLOAD_TOKEN: ${{ inputs.upload-token }}
         ORCAMON_HOME: ${{ runner.temp }}/om
         ORCAMON_ISSUE: ${{ steps.prepare.outputs.issue }}
         ORCAMON_DRY_RUN: ${{ inputs.dry-run }}
         ORCAMON_BUILD: ${{ steps.prepare.outputs.build }}
         ORCAMON_REQUESTS: ${{ steps.prepare.outputs.requests }}
-        ORCAMON_GH: ${{ steps.prepare.outputs.gh }}
-        ORCAMON_GH_SHA256: ${{ steps.prepare.outputs.gh_sha256 }}
         ORCAMON_ACTION_DIGEST: ${{ steps.prepare.outputs.digest }}
       run: |
         if [ "$RUNNER_OS" = Windows ]; then py=python; else py=$(command -v python3 || command -v python); fi
@@ -125,6 +130,15 @@ runs:
       with:
         name: ${{ steps.publish.outputs.conversation_name }}
         path: ${{ steps.publish.outputs.conversation }}
+        if-no-files-found: ignore
+
+    # The comment links to the run for it: GitHub's attachment storage takes only images and videos.
+    - name: Keep the files the replay uses
+      if: always() && inputs.job == 'work' && steps.publish.outputs.replay_inputs != ''
+      uses: actions/upload-artifact@v7
+      with:
+        path: ${{ steps.publish.outputs.replay_inputs }}
+        archive: false
         if-no-files-found: ignore
 
     # One unzipped file, which opens in the browser: the summary links to it.

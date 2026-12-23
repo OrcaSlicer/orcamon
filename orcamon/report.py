@@ -88,7 +88,7 @@ def preview_html(body, attachments, repo, number):
     page = re.sub(r"<img [^>]*>", image, page)
     page = re.sub(r'<a href="' + re.escape(PLACEHOLDER) + r'([^"]+)"[^>]*>(.*?)</a>',
                   lambda m: m.group(2), page)
-    # Files the comment doesn't place, such as the recording, come after it, as gh attaches them.
+    # Files the comment doesn't place, such as the recording, come after it, as publish posts them.
     rest = "".join(_media(path) for name, path in files.items() if name not in shown)
     title = f"orcamon #{number}: the comment it would post"
     return (f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>{html.escape(title)}</title>'

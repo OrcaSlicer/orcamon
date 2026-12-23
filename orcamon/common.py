@@ -27,8 +27,10 @@ USER_AGENT = "orcamon (OrcaSlicer issue bot; +https://github.com/OrcaSlicer/orca
 CLAUDE_SECRETS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN")
 # GitHub's: never in Claude's step as they come. ORCAMON_READ_TOKEN, a GitHub App token that can only
 # read, reaches Claude as GH_TOKEN (triage.claude_env), and is kept out of everything else.
+# ORCAMON_UPLOAD_TOKEN, a person's token for uploading attachments, is publish's alone.
 GITHUB_SECRETS = ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
-                  "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RESULTS_URL", "ACTIONS_CACHE_URL", "ORCAMON_READ_TOKEN")
+                  "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RESULTS_URL", "ACTIONS_CACHE_URL", "ORCAMON_READ_TOKEN",
+                  "ORCAMON_UPLOAD_TOKEN")
 # Anthropic keys and tokens (sk-ant-api03-, sk-ant-oat01-, …) and GitHub tokens.
 SECRET_RE = re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}")
 OSES = ("Linux", "macOS", "Windows")

@@ -43,9 +43,9 @@ Four steps, each with only the token it needs:
 
 | Step | Tokens | Does |
 |---|---|---|
-| `prepare` | GitHub | Restores the issue's conversation, gathers the requests, fetches the thread and its attachments, and gets the tools and the nightly. Writes Claude's config. Its outputs are the requests, the build, gh's path and digest, and the digest of the action's files |
+| `prepare` | GitHub | Restores the issue's conversation, gathers the requests, fetches the thread and its attachments, and gets the tools and the nightly. Writes Claude's config. Its outputs are the requests, the build, gh's path, and the digest of the action's files |
 | `triage` | Claude | Refuses to start if a GitHub token is in its environment. Runs Claude (Opus, medium effort) on the `/orcamon` skill, with its own `CLAUDE_CONFIG_DIR`. Then ends what Claude started, replays a claimed reproduction in a fresh app (the verification), and empties the step's `GITHUB_ENV`/`GITHUB_PATH`/`GITHUB_OUTPUT` files |
-| `publish` | GitHub | Checks the action's files and gh against prepare's digests. Checks Claude's record and cleans its text, posts the comment with its files (`gh issue comment --attach`, else text only through the API), sets labels and reacts. Packs the conversation, and writes the job summary and a dry run's preview. Runs with `-I -B` and a fresh bytecode folder |
+| `publish` | GitHub | Checks the action's files against prepare's digest. Checks Claude's record and cleans its text, uploads its screenshots and recording and posts it (without them when they can't be uploaded), sets labels and reacts. Packs the conversation, and writes the job summary and a dry run's preview. Runs with `-I -B` and a fresh bytecode folder |
 | `summary` | none | Checks the action's files like publish, and puts publish's summary on the run's page with the links to the artifacts uploaded since |
 
 After `publish`, the action uploads the conversation as the artifact `orcamon-conversation-<N>`. In a
@@ -242,11 +242,15 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   leak it. It's a token of its own (`CLAUDE_CODE_OAUTH_TOKEN_ORCAMON`),
   so revoking it leaves the dedup workflow alone.
 - **What publish trusts:** only prepare's step outputs, which the runner keeps out of Claude's reach,
-  and files it checks against prepare's digests (its own code, gh). Claude can't pass variables to it
-  through the step files, which are emptied after Claude ends.
+  and its own code, checked against prepare's digest. Claude can't pass variables to it through the step
+  files, which are emptied after Claude ends.
+- **Uploading files:** GitHub's attachment storage refuses the job's token and any App's, so publish
+  uploads with a person's token (`ORCAMON_UPLOAD_TOKEN`) and posts the comment with the job's. Only
+  publish gets it. It should be a fine-grained token for this repository with only Issues read and write.
 - **What remains:** a run could plant code somewhere else that `publish` runs, such as the runner's
-  Python. That would let it post or label as the bot for the minute before the job's token expires.
-  The token has no `contents` permission, so code is out of reach.
+  Python. That would let it post or label as the bot for the minute before the job's token expires, and
+  as the upload token's owner until that one expires or is revoked. Neither token has the `contents`
+  permission, so code is out of reach.
 - **The runner's account:** a misled run can reach whatever that account can: its files, SSH keys,
   logins and keyring. Claude's commands run without Claude Code's sandbox, which keeps OrcaSlicer's
   headless screen and Chrome from starting, and a run has no one to approve a command outside it. Use
@@ -255,9 +259,9 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   issue, and nothing that looks like a credential. Haiku's reason for turning an issue away goes through
   the same checks. Public logs carry status lines only: no issue text, transcripts or tokens. The run's
   summary, public too, also shows the comment and Claude's summary of its run, both cleaned and checked
-  as a posted comment is. A posted replay's models, projects and presets go in a zip, without a
-  reporter's original, a file that names a post-processing script, or one holding anything like a
-  credential. `orcamon-app launch` keeps the app's MCP token out of Claude's transcript.
+  as a posted comment is. A posted replay's models, projects and presets go in a zip among the run's
+  artifacts, without a reporter's original, a file that names a post-processing script, or one holding
+  anything like a credential. `orcamon-app launch` keeps the app's MCP token out of Claude's transcript.
 - **Claude's files:** its permission rules name the issue's folder by its absolute path, so they hold
   wherever its shell has moved, and its temporary files go to the run's folder, which the runner
   empties after the job.
@@ -276,8 +280,8 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
 
 ## Still to test
 
-- `gh issue comment --attach` with the workflow's `GITHUB_TOKEN`. If GitHub refuses it, the comment
-  goes up without its files, saying so.
+- Uploading the files from a real run. If GitHub refuses the token, the comment goes up without them,
+  saying so.
 - Resuming a session on another machine and another OS.
 - The macOS and Windows build paths: unpacking, launching, recording.
 - Two apps on one macOS or Windows desktop.
