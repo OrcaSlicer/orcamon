@@ -275,6 +275,8 @@ class PublishMainTest(TempHome):
     def test_dry_run_posts_nothing(self):
         os.environ["ORCAMON_DRY_RUN"] = "1"
         claude_record(42, "7", status="needs_info", comment="### 🤖 orcamon\n\nNeed the 3MF.")
+        hist.append(hist.path_for(42), {"type": "run_start", "model": "claude-opus-5-6", "effort": "medium"}, "7")
+        hist.append(hist.path_for(42), {"type": "run_end", "usage": {"run_cost_usd": 1.284}, "duration_s": 182}, "7")
         common.write_json(common.issue_json(42), {"issue": {"body": ""}, "comments": []})
         answers = [({"state": "open", "body": ""}, {}), ([], {}), (b"<h3>orcamon</h3><p>Need the 3MF.</p>", {})]
         with mock.patch.object(publish.subprocess, "run") as sp, \
@@ -302,6 +304,7 @@ class PublishMainTest(TempHome):
                       summary)
         self.assertIn("Need the 3MF.", summary)
         self.assertIn(report.LINKS_MARK, summary)
+        self.assertIn("claude-opus-5-6, medium effort, 3 min; estimated cost $1.28; tokens", summary)
 
     def test_no_record_posts_nothing_and_says_so_to_the_maintainer(self):
         claude_record(42, "6")  # another run's

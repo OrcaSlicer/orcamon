@@ -107,6 +107,15 @@ class TriageTest(TempHome):
         with open(conversation.session_file(common.issue_dir(9), sid)) as f:
             self.assertEqual(len(f.readlines()), 2)
 
+    def test_each_run_records_its_own_cost(self):
+        def cost(run_id, total, **kw):
+            os.environ["FAKE_COST"] = str(total)
+            self.run_once(run_id, **kw)
+            return hist.last(hist.read(hist.path_for(9)), "run_end", run_id)["usage"]["run_cost_usd"]
+        self.assertAlmostEqual(cost("4", 0.9), 0.9)
+        self.assertAlmostEqual(cost("5", 1.15), 0.25)  # Claude Code's total covers the whole session
+        self.assertAlmostEqual(cost("6", 1.2, instructions="start over please"), 1.2)  # a new session's own
+
     def test_start_over_and_a_failed_resume_begin_new_sessions(self):
         self.run_once("4")
         first = conversation.read_session_id(common.issue_dir(9))
@@ -139,10 +148,22 @@ class UsageTest(unittest.TestCase):
                                            "cache_read_input_tokens": 1_200_000, "output_tokens": 35_000}},
                                 {"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.42,
                                  "resetsAt": 1797616800})
-        line = triage.usage_line(usage)
-        self.assertTrue(line.startswith("tokens 1.2M in (1.2M cached), 35k out; limit five_hour: allowed, 42% used, resets "))
+        start = {"model": "claude-opus-5-6", "effort": "medium"}
+        line = triage.usage_line(start, {"usage": {**usage, "run_cost_usd": 1.284}, "duration_s": 182})
+        self.assertTrue(line.startswith("claude-opus-5-6, medium effort, 3 min; estimated cost $1.28; tokens "))
+        self.assertIn("; tokens 1.2M in (1.2M cached), 35k out; limit five_hour: allowed, 42% used, resets ", line)
         self.assertTrue(line.endswith(" UTC"))
-        self.assertEqual(triage.usage_line(triage.usage_of(None, None)), "tokens 0 in (0 cached), 0 out; no limit reported")
+        self.assertEqual(triage.usage_line(start, {"usage": triage.usage_of(None, None), "duration_s": 45}),
+                         "claude-opus-5-6, medium effort, 45 s; estimated cost unknown; "
+                         "tokens 0 in (0 cached), 0 out; no limit reported")
+
+    def test_a_resumed_session_takes_off_its_earlier_runs(self):
+        records = [{"type": "run_end", "session_id": session, "usage": {"cost_usd": cost}}
+                   for session, cost in (("a", 0.5), ("b", 9.0), ("a", 1.25), ("a", None), ("a", 0))]
+        self.assertAlmostEqual(triage.own_cost(1.5, "a", records), 0.25)
+        self.assertEqual(triage.own_cost(1.5, None, records), 1.5)  # a new session
+        self.assertEqual(triage.own_cost(1.0, "a", records), 1.0)  # a total that began again
+        self.assertIsNone(triage.own_cost(None, "a", records))
 
     def test_choose_session(self):
         with mock.patch.object(conversation, "read_session_id", return_value=None):

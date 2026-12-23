@@ -320,8 +320,7 @@ def publish(number, run, repo, dry, result=None):
     record = hist.last(records, "claude", run)
     end = hist.last(records, "run_end", run) or {}
     result.update(status=(record or {}).get("status") if isinstance(record, dict) else None,
-                  usage=end.get("usage"), claude_summary=checked_note((record or {}).get("summary")
-                                                                      if isinstance(record, dict) else None))
+                  claude_summary=checked_note((record or {}).get("summary") if isinstance(record, dict) else None))
     result["status"] = result["status"] or end.get("status")
     problems = validate(record)
     if problems:
@@ -395,7 +394,9 @@ def write_report(number, run, repo, dry, result):
             page = os.path.join(folder, f"orcamon-{number}-preview.html")
             common.write_text(page, report.preview_html(result["body"], result.get("attachments") or [], repo, number))
             common.set_output("preview", page)
-        usage = usage_line(result["usage"]) if result.get("usage") else None
+        records = hist.read(hist.path_for(number))
+        start, end = hist.last(records, "run_start", run) or {}, hist.last(records, "run_end", run) or {}
+        usage = usage_line(start, end) if end.get("usage") else None
         common.write_text(report.summary_path(), report.summary_markdown(number, run, dry, result, usage))
     except (OSError, ValueError, KeyError) as e:
         common.log(f"no summary: {e}")
