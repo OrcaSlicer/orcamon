@@ -148,12 +148,14 @@ class UsageTest(unittest.TestCase):
                                            "cache_read_input_tokens": 1_200_000, "output_tokens": 35_000}},
                                 {"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.42,
                                  "resetsAt": 1797616800})
-        line = triage.usage_line(usage)
+        start = {"model": "claude-opus-5-6", "effort": "medium"}
+        line = triage.usage_line(start, {"usage": {**usage, "run_cost_usd": 1.284}, "duration_s": 182})
+        self.assertTrue(line.startswith("claude-opus-5-6, medium effort, 3 min; estimated cost $1.28; tokens "))
         self.assertIn("; tokens 1.2M in (1.2M cached), 35k out; limit five_hour: allowed, 42% used, resets ", line)
         self.assertTrue(line.endswith(" UTC"))
-        self.assertTrue(triage.usage_line({"run_cost_usd": 1.284}).startswith("estimated cost $1.28; tokens "))
-        self.assertEqual(triage.usage_line(triage.usage_of(None, None)),
-                         "estimated cost unknown; tokens 0 in (0 cached), 0 out; no limit reported")
+        self.assertEqual(triage.usage_line(start, {"usage": triage.usage_of(None, None), "duration_s": 45}),
+                         "claude-opus-5-6, medium effort, 45 s; estimated cost unknown; "
+                         "tokens 0 in (0 cached), 0 out; no limit reported")
 
     def test_a_resumed_session_takes_off_its_earlier_runs(self):
         records = [{"type": "run_end", "session_id": session, "usage": {"cost_usd": cost}}

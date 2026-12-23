@@ -8,8 +8,8 @@ GitHub token is.
    GITHUB_STATE files are emptied: the runner reads them after the step, so whatever Claude wrote
    there (BASH_ENV for the next step, say) would otherwise reach publish, which holds a token.
 3. A reproduced bug's replay is checked and filmed in a fresh app (verify.py).
-4. What the run produced goes to evidence/; run_end records the session, the cost, the tokens used and
-   the subscription's limit, which also go to the log in one line.
+4. What the run produced goes to evidence/; run_end records the session, the run time, the cost, the
+   tokens used and the subscription's limit. Those and the model go to the log in one line.
 """
 
 import datetime as dt
@@ -180,11 +180,14 @@ def _count(n):
     return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else str(n)
 
 
-def usage_line(usage):
-    """estimated cost $1.28; tokens 1.2M in (1.1M cached), 35k out; limit five_hour: allowed, 42% used,
-    resets 18:00 UTC"""
+def usage_line(start, end):
+    """What a run used, from its run_start and run_end: claude-opus-5-6, medium effort, 3 min; estimated cost
+    $1.28; tokens 1.2M in (1.1M cached), 35k out; limit five_hour: allowed, 42% used, resets 18:00 UTC"""
+    usage, seconds = end.get("usage") or {}, end.get("duration_s") or 0
     cost = usage.get("run_cost_usd")
-    line = (f"estimated cost {'unknown' if cost is None else f'${cost:.2f}'}; "
+    line = (f"{start.get('model')}, {start.get('effort')} effort, "
+            f"{f'{seconds / 60:.0f} min' if seconds >= 60 else f'{seconds} s'}; "
+            f"estimated cost {'unknown' if cost is None else f'${cost:.2f}'}; "
             f"tokens {_count(usage.get('input_tokens', 0))} in ({_count(usage.get('cached_tokens', 0))} cached), "
             f"{_count(usage.get('output_tokens', 0))} out")
     lim = usage.get("limit")
@@ -323,7 +326,8 @@ def main(argv=None):
         else:
             end["status"] = "no_record"
         common.log(f"Claude exited {rc}; {'resumed' if resume else 'new'} session; result: {end['status']}")
-        common.log(usage_line(end["usage"]))
+        end["duration_s"] = round(time.time() - started)
+        common.log(usage_line({"model": name, "effort": effort}, end))
         return 0
     finally:
         stop_apps(rdir)

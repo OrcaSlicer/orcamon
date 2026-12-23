@@ -56,10 +56,10 @@ uploaded unzipped so that it opens in the browser.
 ### The run's summary
 
 Each run's summary page says what happened: the status, the labels, the comment (a link to it once
-posted; in a dry run, its text and a link to the preview), the run's cost and usage, and Claude's own
-summary of its run. A summary shows images only from public addresses, and a dry run's files have none,
-which is why they are in the preview. A run started from the Actions page is a dry run while its **Dry run**
-box is ticked, whatever `ORCAMON_DRY_RUN` says.
+posted; in a dry run, its text and a link to the preview), the model, the run's time, cost and usage, and
+Claude's own summary of its run. A summary shows images only from public addresses, and a dry run's files
+have none, which is why they are in the preview. A run started from the Actions page is a dry run while
+its **Dry run** box is ticked, whatever `ORCAMON_DRY_RUN` says.
 
 ## The issue's conversation, on any runner
 
@@ -156,10 +156,11 @@ presets that carry a post-processing script, before any MCP call.
 
 ## Usage and limits
 
-Each run logs one public line, also kept in its `run_end` record:
+Each run logs one public line, which its summary page shows too: the model and its effort level, the run
+time, the cost, the tokens and the subscription's limit.
 
 ```
-orcamon: estimated cost $1.28; tokens 1.2M in (1.1M cached), 35k out; limit seven_day: allowed, resets 2026-12-26 01:00 UTC
+claude-opus-5-6, medium effort, 3 min; estimated cost $1.28; tokens 1.2M in (1.1M cached), 35k out; limit seven_day: allowed, resets 2026-12-26 01:00 UTC
 ```
 
 The cost is this run's, by Claude Code's own estimate: what the tokens would cost at the API's prices, not
