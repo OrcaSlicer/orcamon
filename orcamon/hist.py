@@ -12,7 +12,8 @@ session (its id in session-id.txt). Records, in the order a run writes them:
   claude     Claude           verdict, summary, the comment to post, lessons (through hist-append)
   verify     triage           the bot's own replay check of a reproduced bug
   run_end    triage           how the run ended; the session id, resumed or new, and why a new one began;
-                              tokens used and the subscription's limit
+                              the session's cost so far (cost_usd) and this run's part of it
+                              (run_cost_usd); tokens used and the subscription's limit
   published  publish          what was posted: the text, its URL, the labels, the requests it handled
 
 Claude can only append, through hist-append, and only records the scripts don't write.

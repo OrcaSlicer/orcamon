@@ -56,9 +56,9 @@ uploaded unzipped so that it opens in the browser.
 ### The run's summary
 
 Each run's summary page says what happened: the status, the labels, the comment (a link to it once
-posted; in a dry run, its text and a link to the preview), the run's usage line, and Claude's own summary
-of its run. A summary shows images only from public addresses, and a dry run's files have none, which
-is why they are in the preview. A run started from the Actions page is a dry run while its **Dry run**
+posted; in a dry run, its text and a link to the preview), the run's cost and usage, and Claude's own
+summary of its run. A summary shows images only from public addresses, and a dry run's files have none,
+which is why they are in the preview. A run started from the Actions page is a dry run while its **Dry run**
 box is ticked, whatever `ORCAMON_DRY_RUN` says.
 
 ## The issue's conversation, on any runner
@@ -159,8 +159,12 @@ presets that carry a post-processing script, before any MCP call.
 Each run logs one public line, also kept in its `run_end` record:
 
 ```
-orcamon: tokens 1.2M in (1.1M cached), 35k out; limit seven_day: allowed, resets 2026-12-26 01:00 UTC
+orcamon: estimated cost $1.28; tokens 1.2M in (1.1M cached), 35k out; limit seven_day: allowed, resets 2026-12-26 01:00 UTC
 ```
+
+The cost is this run's, by Claude Code's own estimate: what the tokens would cost at the API's prices, not
+what the subscription is charged. Claude Code reports what a session cost, so a resumed run takes off what
+the session came to before.
 
 The token counts come from Claude Code's result message, and the limit from its `rate_limit_event`,
 which carries a percentage only when the account is near the limit. The plan's usage as `/usage` shows

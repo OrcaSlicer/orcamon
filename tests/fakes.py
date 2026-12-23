@@ -28,7 +28,8 @@ reported = os.environ.get("FAKE_NEW_ID") or sid
 print(json.dumps({"type": "system", "subtype": "init", "session_id": reported}))
 print(json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "rateLimitType": "five_hour",
                                                                   "utilization": 0.42, "resetsAt": 1797616800}}))
-print(json.dumps({"type": "result", "session_id": reported, "total_cost_usd": 1.5, "num_turns": 12,
+print(json.dumps({"type": "result", "session_id": reported, "num_turns": 12,
+                  "total_cost_usd": float(os.environ.get("FAKE_COST", 1.5)),
                   "usage": {"input_tokens": 1000, "cache_read_input_tokens": 1200000, "output_tokens": 35000}}))
 if os.environ.get("FAKE_STEP_FILE"):  # Claude finding the step's env file and planting something there
     with open(os.environ["FAKE_STEP_FILE"], "a") as f:

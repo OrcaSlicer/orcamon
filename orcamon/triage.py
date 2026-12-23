@@ -8,8 +8,8 @@ GitHub token is.
    GITHUB_STATE files are emptied: the runner reads them after the step, so whatever Claude wrote
    there (BASH_ENV for the next step, say) would otherwise reach publish, which holds a token.
 3. A reproduced bug's replay is checked and filmed in a fresh app (verify.py).
-4. What the run produced goes to evidence/; run_end records the session, the tokens used and the
-   subscription's limit, which also go to the log in one line.
+4. What the run produced goes to evidence/; run_end records the session, the cost, the tokens used and
+   the subscription's limit, which also go to the log in one line.
 """
 
 import datetime as dt
@@ -153,7 +153,7 @@ def read_stream(rdir):
 
 
 def usage_of(result, limit):
-    """The run's tokens and the subscription's limit, for run_end and the log line."""
+    """The run's tokens, the session's cost so far and the subscription's limit, for run_end and the log line."""
     u = (result or {}).get("usage") or {}
     out = {"input_tokens": (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0)
            + (u.get("cache_read_input_tokens") or 0),
@@ -165,13 +165,27 @@ def usage_of(result, limit):
     return out
 
 
+def own_cost(total, session, records):
+    """What the run cost by itself, from the total Claude Code reports. That total covers the whole session,
+    so for a resumed session (its id; None for a new one) what it came to before is taken off."""
+    if total is None or not session:
+        return total
+    before = max(((r.get("usage") or {}).get("cost_usd") or 0 for r in records
+                  if r.get("type") == "run_end" and r.get("session_id") == session), default=0)
+    # A total below the earlier one didn't carry the earlier runs over, so it is this run's alone.
+    return total - before if total >= before else total
+
+
 def _count(n):
     return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.0f}k" if n >= 1e3 else str(n)
 
 
 def usage_line(usage):
-    """tokens 1.2M in (1.1M cached), 35k out; limit five_hour: allowed, 42% used, resets 18:00 UTC"""
-    line = (f"tokens {_count(usage.get('input_tokens', 0))} in ({_count(usage.get('cached_tokens', 0))} cached), "
+    """estimated cost $1.28; tokens 1.2M in (1.1M cached), 35k out; limit five_hour: allowed, 42% used,
+    resets 18:00 UTC"""
+    cost = usage.get("run_cost_usd")
+    line = (f"estimated cost {'unknown' if cost is None else f'${cost:.2f}'}; "
+            f"tokens {_count(usage.get('input_tokens', 0))} in ({_count(usage.get('cached_tokens', 0))} cached), "
             f"{_count(usage.get('output_tokens', 0))} out")
     lim = usage.get("limit")
     if lim:
@@ -281,10 +295,12 @@ def main(argv=None):
             conversation.write_session_id(idir, sid)
             rc = run_claude(claude, number, run, idir, rdir, build, sid, False)
         reported, result, limit = read_stream(rdir)
+        usage = usage_of(result, limit)
+        usage["run_cost_usd"] = own_cost(usage["cost_usd"], sid if resume else None, hist.read(hpath))
         if reported and reported != sid:  # Claude Code moved the conversation to a new id: follow it
             sid, why = reported, why or "Claude Code gave the resumed conversation a new id"
             conversation.write_session_id(idir, sid)
-        end.update(session_id=sid, resumed=resume, usage=usage_of(result, limit))
+        end.update(session_id=sid, resumed=resume, usage=usage)
         if why:
             end["new_session"] = why
         stop_apps(rdir)
