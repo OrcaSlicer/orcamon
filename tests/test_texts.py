@@ -17,8 +17,20 @@ class ChecksTest(unittest.TestCase):
         self.assertIn("this and (link removed)", out)
         self.assertIn("[the PR](https://github.com/OrcaSlicer/OrcaSlicer/pull/1)", out)
         self.assertIn("a@b.c", out)
-        self.assertIn("`@decorator`", out)
         self.assertEqual(texts.clean_text("see https://evil.example/x."), "see (link removed).")
+
+    def test_no_form_of_an_outside_link_stays(self):
+        for text in ("(https://evil.example/x)", "_https://evil.example/x_", "HTTPS://evil.example/x",
+                     "www.evil.example/x", "_www.evil.example_", "[x](HTTPS://evil.example)", "[x](//evil.example)",
+                     '[x](https://evil.example "title")', "[a [b]](https://evil.example)",
+                     "[x][1]\n\n[1]: //evil.example", '<a href="//evil.example">x</a>'):
+            self.assertNotIn("evil.example", texts.clean_text(text), text)
+        ours = "(https://github.com/OrcaSlicer/OrcaSlicer/wiki) and https://github.com/user-attachments/files/1/a.3mf."
+        self.assertEqual(texts.clean_text(ours), ours)
+
+    def test_nobody_is_mentioned_after_a_stray_character(self):
+        for before in ("`", "it`s `", "/", "_", "("):
+            self.assertEqual(texts.clean_text(before + "@reporter"), before + "@\u200breporter")
 
     def test_the_closing_marks_are_the_bots_alone(self):
         self.assertEqual(texts.clean_text(f"a{labels.CLOSE_MARK}b<!--orcamon:needs_info-->c<!-- replay -->"),
