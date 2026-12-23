@@ -37,8 +37,14 @@ NEEDS_INFO_DAYS = 7
 RESULT_MARK = "<!-- orcamon:result -->"
 
 
-def for_status(status):
-    """(labels to add, labels to take off) for a run that ends with status."""
+def for_status(status, closes=False):
+    """(labels to add, labels to take off) for a run that ends with status. closes: the issue closes on
+    the result unless someone objects or answers. bot_cant_reproduce goes only with such a result: the
+    auto-close workflow acts on that label, and an earlier comment may still carry CLOSE_MARK. A
+    reproduction is labelled whether or not the replay check confirms it: the screenshots and Claude's
+    account are the evidence, and the replay is a bonus."""
+    if status == "not_reproduced" and not closes:
+        return [], list(OWN)
     add = {"reproduced": [BUG, VERIFIED], "not_reproduced": [CANT_REPRODUCE], "cannot_test_here": [CANT_TEST],
            "out_of_scope": [OUT_OF_SCOPE], "needs_info": [NEEDS_INFO]}.get(status, [])
     if status == "needs_info":  # the bot is asking for more, so the issue mustn't close meanwhile

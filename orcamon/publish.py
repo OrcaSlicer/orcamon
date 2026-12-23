@@ -65,25 +65,45 @@ def local_refs(body, edir, run):
     return kept, dropped
 
 
-def outcome(result):
-    """(post a comment?, labels to add, labels to take off) for a result. A reproduction is labelled
-    whether or not the replay check confirms it: the screenshots and Claude's account are the evidence,
-    and the replay is a bonus."""
-    if result["status"] == "error":
-        return False, [], []
-    return (True,) + labels.for_status(result["status"])
+def is_open(issue):
+    return isinstance(issue, dict) and issue.get("state") == "open"
 
 
-def will_close(record, issue, repo, build):
-    """Whether the issue closes on this result unless someone objects or answers. For not_reproduced it is
-    decided again here, from the issue form's own OS answer and from GitHub on the fix, not on Claude's
-    word alone. When in doubt, no: the result is posted and the issue stays open."""
-    if not isinstance(issue, dict) or issue.get("state") != "open":
+def will_close(record, issue, repo, number, build, not_downloaded=()):
+    """Whether the issue closes on this result unless someone objects or answers. It is decided here, not
+    on Claude's word alone. When in doubt, no: the result is posted and the issue stays open.
+
+    Neither closing result counts when the bot missed something the reporter gave: an attachment it
+    couldn't download (not_downloaded), or a comment or an edit made while the run was going."""
+    if not is_open(issue) or record["status"] not in ("needs_info", "not_reproduced") or not_downloaded:
         return False
     if record["status"] == "needs_info":
+        # A question about a bug the bot has reproduced doesn't put the bug in doubt. `bug` says nothing
+        # here: the issue form sets it on every report.
+        settled = labels.VERIFIED not in [lbl.get("name") for lbl in issue.get("labels") or []]
+    else:
+        settled = not_reproduced_counts(record, issue, repo, build)
+    return settled and not changed_since_read(repo, number, issue)
+
+
+def changed_since_read(repo, number, issue):
+    """Whether a person commented, or the issue's text was edited, after the run read them for Claude.
+    The auto-close workflow counts only what comes after the bot's comment, so it would miss these."""
+    seen = common.read_json(common.issue_json(number))
+    if not isinstance(seen, dict) or (seen.get("issue") or {}).get("body") != issue.get("body"):
         return True
-    if record["status"] != "not_reproduced":
-        return False
+    before = {c["id"]: c.get("body") for c in seen.get("comments") or []}
+    try:
+        comments = github.get_all(f"repos/{repo}/issues/{number}/comments?per_page=100")
+    except (github.GitHubError, OSError):
+        return True
+    return any((c.get("user") or {}).get("type") != "Bot" and (c["id"] not in before or before[c["id"]] != c.get("body"))
+               for c in comments)
+
+
+def not_reproduced_counts(record, issue, repo, build):
+    """Whether "could not reproduce" settles the report, checked again with what Claude has no say in: the
+    issue form's own OS answer, and GitHub on the fix."""
     here, listed = common.this_os(), gate.issue_oses(issue.get("body"))
     if not hist.not_reproduced_problems(record, here, fixed=False) and (not listed or here in listed):
         return True
@@ -182,13 +202,15 @@ def comment_link(repo, number, request_id):
     return f"https://github.com/{repo}/issues/{number}#issuecomment-{request_id}"
 
 
-def compose(record, verify, edir, idir, run, build, repo=None, number=None, commands=(), closes=False):
+def compose(record, verify, edir, idir, run, build, repo=None, number=None, commands=(), closes=False,
+            stays_open=True):
     """(body, attachments) of the comment. Its ./name references become ./<run>-name, the files in
     evidence/, so the body file must be written there. closes: the issue closes on this result unless
-    someone objects or answers (will_close), so the comment says so."""
+    someone objects or answers (will_close), so the comment says so. stays_open: the issue is open, so an
+    out-of-scope comment may say that it stays so."""
     status = record["status"]
     if status == "out_of_scope":
-        return texts.out_of_scope(record.get("scope_reason")), []
+        return texts.out_of_scope(record.get("scope_reason"), stays_open), []
     body = clean_text(record["comment"].strip())
     kept, dropped = local_refs(body, edir, run)
     for name in dropped:  # a reference to a file that isn't there would show as a broken image
@@ -308,8 +330,7 @@ def publish(number, run, repo, dry, result=None):
         react("-1")
         return 1
     verify = hist.last(records, "verify", run) or {}
-    post, add, remove = outcome(record)
-    if not post:
+    if record["status"] == "error":
         result["note"] = "Nothing to post"
         common.log(f"status {record['status']}: nothing to post")
         react("-1")
@@ -319,8 +340,11 @@ def publish(number, run, repo, dry, result=None):
         issue = github.get(f"repos/{repo}/issues/{number}")
     except (github.GitHubError, OSError):
         issue = None
-    closes = will_close(record, issue, repo, build)
-    body, attachments = compose(record, verify, edir, idir, run, build, repo, number, commands, closes=closes)
+    fetched = hist.last(records, "fetch", run) or {}
+    closes = will_close(record, issue, repo, number, build, fetched.get("not_downloaded") or ())
+    add, remove = labels.for_status(record["status"], closes)
+    body, attachments = compose(record, verify, edir, idir, run, build, repo, number, commands, closes=closes,
+                                stays_open=is_open(issue))
     reason = leaks(body)
     if reason:
         result["note"] = f"Not posting: {reason}"

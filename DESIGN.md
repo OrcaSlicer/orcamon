@@ -173,8 +173,8 @@ it can't be read with the bot's token: a `claude setup-token` login is inference
 |---|---|---|
 | Reproduced | adds `bug`, `bot_verified` | steps and screenshots; the replay and its recording when the bot's replay fails exactly at its last step |
 | Needs information | adds `Need more information`, removes `bot_cant_reproduce` | what's missing, and that the issue closes in 7 days without a reply |
-| Not reproduced | adds `bot_cant_reproduce` | what was tried, and that the issue closes in 3 days unless someone objects |
-| Can't test here | adds `bot_cant_test` | which OS or hardware it needs, and what was tried here |
+| Not reproduced | adds `bot_cant_reproduce`, only when the issue closes on it | what was tried, and that the issue closes in 3 days unless someone objects |
+| Can't test here | adds `bot_cant_test` | which OS or hardware it needs, or that the bug comes and goes, and what was tried here |
 | Not an app bug (Haiku's gate or Claude) | adds `bot_out_of_scope` | why, in one sentence, and that the issue stays open for the maintainers |
 
 A reproduction counts on Claude's screenshots and account alone; the replay is extra evidence, and a
@@ -185,17 +185,19 @@ maintainers' labels. The bot creates its own labels the first time it needs them
 ### When "could not reproduce" counts
 
 An issue closes on this verdict, so not seeing the bug isn't enough. The bot must have had all it takes:
-the reporter's own file or exact steps, a run on an OS the report is from, a bug that doesn't come and
-go, and nothing left to ask. Otherwise the result is `needs_info`, when the reporter can supply the next
-step, or `cannot_test_here`, when only another OS or hardware can settle it. A merged fix in the tested
+the reporter's own file or exact steps, a run on an OS the report is from, the hardware the bug is tied
+to, a bug that doesn't come and go, and nothing left to ask. Otherwise the result is `needs_info`, when
+the reporter can supply the next step, or `cannot_test_here`, when another OS or hardware, or a
+maintainer's look at a bug that comes and goes, has to settle it. A merged fix in the tested
 nightly stands in for the file and the OS, because then not seeing the bug is what's expected. Without
 that exception, a runner fleet with one OS could never settle a report from another.
 
 It is checked twice. Claude's record states the facts (`tested_with`, `reporter_oses`, `intermittent`,
-`fixed_by`), and `hist-append` refuses a `not_reproduced` record they contradict, saying why, so Claude
-picks another verdict. `publish` then decides on its own whether the issue may close: it compares the
-run's OS with the issue form's answer, and asks GitHub whether the fix is merged and in the build. If
-either doesn't hold, or GitHub can't say, the comment goes up without the closing notice.
+`fixed_by`), and `hist-append` refuses a `not_reproduced` record they contradict, or a fix GitHub doesn't
+confirm is merged and in the build, saying why, so Claude picks another verdict before the comment says
+anything wrong. `publish` then decides on its own whether the issue may close: it compares the run's OS
+with the issue form's answer, and asks GitHub about the fix again. If either doesn't hold, or GitHub
+can't say, the comment goes up without the closing notice and without `bot_cant_reproduce`.
 
 ### Closing
 
@@ -207,6 +209,12 @@ goes by the bot's latest result comment, which carries one hidden mark ([labels.
 | `<!-- orcamon:not_reproduced -->`, with the label `bot_cant_reproduce` | after 3 days | the reporter's 👎, or anyone's comment |
 | `<!-- orcamon:needs_info -->`, with the label `Need more information` | after 7 days | anyone's comment, or the reporter editing the issue |
 | `<!-- orcamon:result -->` | never | |
+
+`publish` leaves the notice out of either closing result when the bot missed something it was given: an
+attachment it couldn't download, or a comment or an edit made while the run was going, which the workflow
+wouldn't count as a reply because it comes before the bot's comment. A question about a bug the bot has
+reproduced (`bot_verified`) doesn't close the issue either. The label `bug` doesn't count for that: the
+issue form sets it on every report.
 
 Taking the label off keeps the issue open too. A maintainer's `/bot orcamon` rerun posts a new result,
 which replaces the one before. On an issue that is closed already, the comment has no notice and the
