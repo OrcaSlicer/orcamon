@@ -87,7 +87,6 @@ def try_run(argv):
                           ORCAMON_CLAUDE_BIN=out["claude"])
         run_step("triage", triage_env)
         rc, _ = run_step("publish", dict(base, ORCAMON_BUILD=out["build"], ORCAMON_REQUESTS=out.get("requests", ""),
-                                         ORCAMON_GH=out["gh"], ORCAMON_GH_SHA256=out["gh_sha256"],
                                          ORCAMON_ACTION_DIGEST=out["digest"]))
     comment = os.path.join(home, "out", "comment.md")
     common.log(f"the comment it would post: {comment}" if os.path.isfile(comment) else "no comment this time")

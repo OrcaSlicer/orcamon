@@ -137,10 +137,8 @@ def main(argv=None):
     builds.cleanup()
     write_claude_config(tools.mcp_skill(), idir)
     write_wrappers(common.bin_dir())
-    with open(gh, "rb") as f:
-        gh_digest = hashlib.sha256(f.read()).hexdigest()
     outputs(skip="false", requests=",".join(r["id"] for r in requests), build=build.name,
-            claude=claude, gh=gh, gh_sha256=gh_digest)
+            claude=claude, gh=gh)
     common.log(f"#{number}: {len(requests)} request(s) ({', '.join(r['kind'] for r in requests)}); "
                f"build {build.name}; {common.this_os()} {common.this_arch()}")
     return 0

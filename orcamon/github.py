@@ -16,6 +16,8 @@ import urllib.request
 from . import common
 
 API = "https://api.github.com/"
+UPLOADS = "https://uploads.github.com/"
+ATTACHMENT_RE = re.compile(r"https://github\.com/user-attachments/assets/[\w-]+")
 
 
 class GitHubError(RuntimeError):
@@ -32,17 +34,19 @@ def _url(path):
     return path if path.startswith("https://") else API + path.lstrip("/")
 
 
-def request(method, path, data=None, *, accept="application/vnd.github+json", timeout=60, raw=False):
-    """(parsed JSON or bytes, response headers). Raises GitHubError for an HTTP error, and with status 0
-    for a reply that was cut short or isn't JSON; a connection that fails is an OSError."""
-    body = json.dumps(data).encode() if data is not None else None
+def request(method, path, data=None, *, accept="application/vnd.github+json", timeout=60, raw=False, auth=None):
+    """(parsed JSON or bytes, response headers). data goes as JSON, or as it is when it's bytes; auth is a
+    token to use instead of the job's. Raises GitHubError for an HTTP error, and with status 0 for a reply
+    that was cut short or isn't JSON; a connection that fails is an OSError."""
+    body = data if data is None or isinstance(data, bytes) else json.dumps(data).encode()
     req = urllib.request.Request(_url(path), data=body, method=method,
                                  headers={"User-Agent": common.USER_AGENT, "Accept": accept,
                                           "X-GitHub-Api-Version": "2022-11-28"})
     if body is not None:
-        req.add_header("Content-Type", "application/json")
-    if token():
-        req.add_unredirected_header("Authorization", f"Bearer {token()}")
+        req.add_header("Content-Type", "application/octet-stream" if isinstance(data, bytes) else "application/json")
+    auth = auth or token()
+    if auth:
+        req.add_unredirected_header("Authorization", f"Bearer {auth}")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             content = r.read()
@@ -119,6 +123,21 @@ def permission(repo, user):
 
 def comment(repo, number, body):
     return post(f"repos/{repo}/issues/{number}/comments", {"body": body})
+
+
+def attach(repo_id, path, content_type, auth):
+    """Upload an image or a video to GitHub's attachment storage, the request `gh issue comment --attach`
+    makes; its address, for a comment to show. The storage takes nothing else (no zips), and only from a
+    person's token whose account can write to the repository: a workflow's or an App's gets a 404. Until a
+    comment shows the file, only people signed in can open it."""
+    query = urllib.parse.urlencode({"name": os.path.basename(path), "content_type": content_type,
+                                    "repository_id": repo_id})
+    with open(path, "rb") as f:
+        reply, _ = request("POST", f"{UPLOADS}user-attachments/assets?{query}", f.read(), auth=auth, timeout=300)
+    url = reply.get("url") if isinstance(reply, dict) else None
+    if not isinstance(url, str) or not ATTACHMENT_RE.fullmatch(url):
+        raise GitHubError(0, "the reply has no address for the file")
+    return url
 
 
 def react(repo, comment_id, content):

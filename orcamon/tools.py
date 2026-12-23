@@ -3,8 +3,8 @@
 - Claude Code: the one installed for the runner's account when there is one (ORCAMON_CLAUDE_VERSION
   pins a version), else installed with Anthropic's official installer. Under a machine-wide lock, so
   runners on one machine never install at once.
-- gh, for posting comments with attachments: the one on PATH when it is new enough, else a pinned
-  release from GitHub, checked against the release's checksums, in the cache.
+- gh, for Claude's lookups on GitHub: the one on PATH when it is new enough, else a pinned release from
+  GitHub, checked against the release's checksums, in the cache.
 - The orcaslicer-mcp-skills skill: the repository at ORCAMON_MCP_SKILLS_REF (main), by commit, in the cache.
 """
 
@@ -20,7 +20,7 @@ import zipfile
 from . import cache, common, github
 
 GH_VERSION = "2.108.0"
-GH_MIN = (2, 99)  # gh issue comment --attach
+GH_MIN = (2, 99)
 MCP_SKILLS_REPO = "OrcaSlicer/orcaslicer-mcp-skills"
 VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 EXE = ".exe" if sys.platform == "win32" else ""
@@ -128,7 +128,7 @@ def _extract(archive, dest):
 
 
 def gh():
-    """The gh command for posting."""
+    """The gh command for Claude's lookups."""
     if os.environ.get("ORCAMON_GH"):
         return os.environ["ORCAMON_GH"]
     on_path = shutil.which("gh")

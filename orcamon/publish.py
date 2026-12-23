@@ -1,14 +1,15 @@
 """publish: post the run's result on the issue. The work job's last step, with the job's GitHub token.
 
-It first checks that nothing it relies on changed while Claude ran: this action's files and gh must
-match the digests prepare took before Claude started, and what it handles (the requests, the build)
-comes from prepare's step outputs, never from a file Claude could edit. Then:
+It first checks that nothing it relies on changed while Claude ran: this action's files must match the
+digest prepare took before Claude started, and what it handles (the requests, the build) comes from
+prepare's step outputs, never from a file Claude could edit. Then:
 
 - Claude's record (verdict and comment) is checked and its text cleaned: no @mentions, links only to
   OrcaSlicer's GitHub, nothing that looks like a credential (texts.py);
 - whether the issue will close on the result is decided again here, not taken from Claude;
-- one comment is posted with the run's screenshots and recording (gh issue comment --attach), the
-  labels for the outcome are set, and each handled /bot orcamon command gets a 👍;
+- one comment is posted with the run's screenshots and recording, uploaded with ORCAMON_UPLOAD_TOKEN, the
+  labels for the outcome are set, and each handled /bot orcamon command gets a 👍. The files a replay
+  uses, which GitHub's attachment storage doesn't take, are kept with the run, and the comment links to it;
 - a published record lists what was posted and the requests it handled;
 - the conversation is packed for the next run, whatever happened;
 - the job summary says what happened (report.py).
@@ -17,12 +18,10 @@ With ORCAMON_DRY_RUN the comment and its files go to <home>/out/ instead, and no
 summary shows the comment, and a preview page shows it with its files.
 """
 
-import hashlib
 import json
 import os
 import re
 import shutil
-import subprocess
 import zipfile
 
 from . import builds, common, conversation, gate, github, hist, labels, prepare, report, sanitize, texts
@@ -34,7 +33,8 @@ MAX_BODY = 60_000
 REPLAY_MARK = "<!-- replay -->"
 # The files a replay loads that are zipped with it: models, projects and presets.
 INPUT_EXT = (".stl", ".3mf", ".step", ".stp", ".obj", ".amf", ".ply", ".svg", ".json", ".ini")
-MAX_INPUTS = 20 << 20  # GitHub takes attachments up to 25 MB
+MAX_INPUTS = 20 << 20
+RECORDING = "**Recording** of the replay in a fresh OrcaSlicer:"
 
 
 def validate(record):
@@ -205,7 +205,7 @@ def comment_link(repo, number, request_id):
 def compose(record, verify, edir, idir, run, build, repo=None, number=None, commands=(), closes=False,
             stays_open=True):
     """(body, attachments) of the comment. Its ./name references become ./<run>-name, the files in
-    evidence/, so the body file must be written there. closes: the issue closes on this result unless
+    evidence/, until post_comment has their addresses. closes: the issue closes on this result unless
     someone objects or answers (will_close), so the comment says so. stays_open: the issue is open, so an
     out-of-scope comment may say that it stays so."""
     status = record["status"]
@@ -226,7 +226,7 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
     if replay and len(replay) < 30_000:
         inputs, left_out = pack_inputs(replay_files(replay_path, idir), idir,
                                        os.path.join(edir, f"{run}-replay-inputs.zip"))
-        files = ("put the files from the attached replay-inputs zip" + (" and the issue's own files" if left_out else "")
+        files = ("put the files from the replay-inputs zip" + (" and the issue's own files" if left_out else "")
                  if inputs else "save the issue's files")
         block = ("<details><summary>replay.json (Action Replay, or <code>orca-slicer --run replay.json</code>; "
                  f"{files} next to it)</summary>\n\n```json\n" + replay.strip() + "\n```\n</details>")
@@ -241,55 +241,83 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
     attachments = [os.path.join(edir, f"{run}-{n}") for n in dict.fromkeys(kept)]
     video = os.path.join(edir, f"{run}-repro.mp4")
     video = video if confirmed and os.path.isfile(video) else None
-    # gh appends the attachments the text doesn't show after its last line, in this order.
-    if video and inputs:
-        body += "\n\n**Recording** of the replay in a fresh OrcaSlicer, and the files the replay uses:\n"
-    elif video:
-        body += "\n\n**Recording** of the replay in a fresh OrcaSlicer:\n"
-    elif inputs:
-        body += "\n\n**The files the replay uses:**\n"
+    if inputs:
+        body += (f"\n\n**The files the replay uses** are in [this run's artifacts](https://github.com/{repo}/actions/"
+                 f"runs/{run}#artifacts), as `{os.path.basename(inputs)}` (GitHub asks you to sign in).")
+    if video:  # the text doesn't show it, so it goes after the last line
+        body += f"\n\n{RECORDING}\n"
     attachments += [f for f in (video, inputs) if f]
     return body, attachments
 
 
 # ---- GitHub --------------------------------------------------------------------------------------
 
-def post_comment(gh, repo, number, body_file, attachments):
-    """Post with gh, which uploads the attachments; the comment's URL. If GitHub refuses the attachments,
-    post the text alone through the API, so the result still reaches the issue."""
-    cmd = [gh, "issue", "comment", str(number), "-R", repo, "--body-file", body_file]
-    for a in attachments:
-        cmd += ["--attach", a]
-    p = subprocess.run(cmd, capture_output=True, text=True)
-    if p.returncode == 0:
-        return p.stdout.strip().splitlines()[-1] if p.stdout.strip() else None
-    common.log(f"gh could not post with attachments ({(p.stderr or p.stdout).strip()[:200]}); posting the text alone")
-    with open(body_file, encoding="utf-8") as f:
-        body = f.read()
-    body = re.sub(r"!?\[[^\]]*\]\(\./[^)\s]+\)\n?", "", body)
-    if attachments:
-        body += "\n\n<sub>The bot's screenshots, recording and files could not be attached this time.</sub>"
-    return github.comment(repo, number, body).get("html_url")
+def media_type(path):
+    return report.MIME.get(os.path.splitext(path)[1].lower())
+
+
+def upload(repo, media):
+    """Upload the comment's screenshots and recordings: the address of each one GitHub took."""
+    token = os.environ.get("ORCAMON_UPLOAD_TOKEN")
+    if not media:
+        return {}
+    if not token:
+        common.log("no ORCAMON_UPLOAD_TOKEN: posting without the screenshots and recording")
+        return {}
+    urls = {}
+    try:
+        repo_id = github.get(f"repos/{repo}")["id"]
+        for path in media:
+            try:
+                urls[path] = github.attach(repo_id, path, media_type(path), token)
+            except github.GitHubError as e:
+                hint = "; the token's account must be able to write to the repository" if e.status == 404 else ""
+                common.log(f"could not attach {os.path.basename(path)}: {' '.join(str(e).split())[:200]}{hint}")
+    except (github.GitHubError, OSError) as e:
+        common.log(f"could not attach the files: {' '.join(str(e).split())[:200]}")
+    return urls
+
+
+def with_media(body, media, urls):
+    """The comment with each file's address in place of its ./name, and the files its text doesn't show
+    after the last line. What has no address is taken out, with a line saying so."""
+    for path in media:
+        name, url = os.path.basename(path), urls.get(path)
+        ref = r"!?\[([^\]]*)\]\(\./" + re.escape(name) + r"\)"
+        video = media_type(path).startswith("video/")
+        if not url:
+            body = re.sub(ref + r"\n?", "", body)
+            body = body.replace(RECORDING, "") if video else body
+            continue
+        shown = re.search(ref, body)
+        if video:  # GitHub shows a player for an address that is a paragraph of its own
+            body = re.sub(r"(?m)^[ \t]*" + ref + r"[ \t]*$", f"\n{url}\n", body)
+            body = re.sub(ref, lambda m: f"[{m.group(1) or name}]({url})", body)
+        else:
+            body = body.replace(f"](./{name})", f"]({url})")
+        if not shown:
+            body = body.rstrip() + "\n\n" + (url if video else f"![{name}]({url})") + "\n"
+    if len(urls) < len(media):
+        body = body.rstrip() + ("\n\n<sub>" + ("Some of the" if urls else "The") +
+                                " bot's screenshots and recordings could not be attached this time.</sub>")
+    return body
+
+
+def post_comment(repo, number, body, attachments):
+    """Post the comment with its screenshots and recordings; (its URL, whether all of them are in it). It
+    goes up without the ones GitHub doesn't take, so the result still reaches the issue."""
+    media = [a for a in attachments if media_type(a)]
+    urls = upload(repo, media)
+    return github.comment(repo, number, with_media(body, media, urls)).get("html_url"), len(urls) == len(media)
 
 
 # ---- integrity ---------------------------------------------------------------------------------------
-
-def sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while chunk := f.read(1 << 20):
-            h.update(chunk)
-    return h.hexdigest()
-
 
 def tampered():
     """Why the files publish relies on can't be trusted after Claude's step, or None."""
     want = os.environ.get("ORCAMON_ACTION_DIGEST")
     if want and prepare.action_digest() != want:
         return "this action's files changed while Claude ran"
-    gh, gh_sha = os.environ.get("ORCAMON_GH"), os.environ.get("ORCAMON_GH_SHA256")
-    if gh and gh_sha and (not os.path.isfile(gh) or sha256_file(gh) != gh_sha):
-        return "gh changed while Claude ran"
     return None
 
 
@@ -362,10 +390,10 @@ def publish(number, run, repo, dry, result=None):
                             "handled": handled, "body": body}, run)
         common.log(f"dry run: the comment is in out/comment.md with {len(attachments)} file(s); labels {add or 'none'}")
         return 0
-    body_file = os.path.join(edir, f".post-{run}.md")  # in evidence/, where its ./ references point
-    common.write_text(body_file, body + "\n")
+    # The replay's files go up as an artifact of the run, which the comment links to.
+    common.set_output("replay_inputs", next((a for a in attachments if not media_type(a)), ""))
     try:
-        url = post_comment(os.environ.get("ORCAMON_GH") or "gh", repo, number, body_file, attachments)
+        url, complete = post_comment(repo, number, body, attachments)
         current = [lbl["name"] for lbl in github.get(f"repos/{repo}/issues/{number}").get("labels", [])]
         labels.apply(repo, number, current, add, remove)
     except (github.GitHubError, OSError) as e:
@@ -373,9 +401,8 @@ def publish(number, run, repo, dry, result=None):
         common.log(f"posting failed: {str(e)[:300]}")
         react("-1")
         return 1
-    finally:
-        if os.path.exists(body_file):
-            os.unlink(body_file)
+    if not complete:
+        result["note"] = "Some screenshots or recordings are missing from it; the publish step's log says why"
     hist.append(hpath, {"type": "published", "status": record["status"], "comment_url": url, "labels": add,
                         "verified": bool(verify.get("verified")), "handled": handled, "body": body}, run)
     result["url"] = url

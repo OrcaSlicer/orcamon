@@ -81,7 +81,7 @@ class ComposeTest(TempHome):
 
     def compose_reproduced(self):
         return publish.compose({"status": "reproduced", "comment": "### 🤖 orcamon\n\nIt happens.\n\n<!-- replay -->"},
-                               {"verified": True}, self.edir, self.idir, "7", None)
+                               {"verified": True}, self.edir, self.idir, "7", None, "o/r", 42)
 
     def test_a_confirmed_replay_comes_with_the_files_it_loads(self):
         work = common.run_dir(42, "7")
@@ -99,8 +99,10 @@ class ComposeTest(TempHome):
         self.assertEqual(att, [video, packed])
         with zipfile.ZipFile(packed) as zf:
             self.assertEqual(sorted(zf.namelist()), ["cube.stl", "p.3mf"])
-        self.assertIn("put the files from the attached replay-inputs zip next to it", body)
-        self.assertIn("**Recording** of the replay in a fresh OrcaSlicer, and the files the replay uses:", body)
+        self.assertIn("put the files from the replay-inputs zip next to it", body)
+        self.assertIn("**The files the replay uses** are in [this run's artifacts](https://github.com/o/r/actions/runs/7"
+                      "#artifacts), as `7-replay-inputs.zip`", body)
+        self.assertTrue(body.endswith(publish.RECORDING + "\n"))  # the recording goes after the last line
 
     def test_the_issues_own_files_go_first_when_the_zip_is_too_large(self):
         os.makedirs(os.path.join(self.idir, "inputs"))
@@ -110,7 +112,7 @@ class ComposeTest(TempHome):
         with mock.patch.object(publish, "MAX_INPUTS", 1000):
             body, att = self.compose_reproduced()
             self.assertIn("replay-inputs zip and the issue's own files next to it", body)
-            self.assertIn("**The files the replay uses:**", body)
+            self.assertIn("**The files the replay uses** are in", body)
             with zipfile.ZipFile(att[-1]) as zf:
                 self.assertEqual(zf.namelist(), ["cube.stl"])
             os.unlink(att[-1])
@@ -244,6 +246,31 @@ class WillCloseTest(TempHome):
             self.assertFalse(github.merged_into("o/r", 5, "abcdef1"))
 
 
+class GitHubAttachTest(TempHome):
+    def attach(self, reply):
+        path = self.write(os.path.join(self.tmp, "7-s.png"), "png")
+        response = mock.MagicMock()
+        response.__enter__.return_value.read.return_value = json.dumps(reply).encode()
+        os.environ["GH_TOKEN"] = "the-jobs-token"
+        with mock.patch("urllib.request.urlopen", return_value=response) as urlopen:
+            return github.attach(5, path, "image/png", "a-persons-token"), urlopen.call_args[0][0]
+
+    def test_the_file_goes_up_as_it_is_with_the_persons_token(self):
+        at = "https://github.com/user-attachments/assets/8d860090-794d-4f75-ae0f-9d318ddba5ac"
+        url, req = self.attach({"url": at})
+        self.assertEqual(url, at)
+        self.assertEqual(req.full_url, "https://uploads.github.com/user-attachments/assets?name=7-s.png"
+                                       "&content_type=image%2Fpng&repository_id=5")
+        self.assertEqual((req.method, req.data), ("POST", b"png"))
+        self.assertEqual(req.get_header("Content-type"), "application/octet-stream")
+        self.assertEqual(req.unredirected_hdrs["Authorization"], "Bearer a-persons-token")
+
+    def test_only_an_attachments_address_is_taken(self):
+        for reply in ({}, [], {"url": None}, {"url": "https://example.com/x.png"}):
+            with self.assertRaises(github.GitHubError):
+                self.attach(reply)
+
+
 class GitHubReplyTest(TempHome):
     def reply(self, read):
         """github.get when the connection opens and reading the reply does read."""
@@ -279,10 +306,10 @@ class PublishMainTest(TempHome):
         hist.append(hist.path_for(42), {"type": "run_end", "usage": {"run_cost_usd": 1.284}, "duration_s": 182}, "7")
         common.write_json(common.issue_json(42), {"issue": {"body": ""}, "comments": []})
         answers = [({"state": "open", "body": ""}, {}), ([], {}), (b"<h3>orcamon</h3><p>Need the 3MF.</p>", {})]
-        with mock.patch.object(publish.subprocess, "run") as sp, \
+        with mock.patch.object(github, "attach") as attach, \
                 mock.patch.object(github, "request", side_effect=answers) as api:
             self.assertEqual(publish.main([]), 0)
-            sp.assert_not_called()
+            attach.assert_not_called()
             # It reads the issue and has the preview's Markdown rendered: nothing is posted, reacted to or labelled.
             self.assertEqual([c.args[0] for c in api.call_args_list], ["GET", "GET", "POST"])
             self.assertEqual(api.call_args.args[1], "markdown")
@@ -317,14 +344,13 @@ class PublishMainTest(TempHome):
     def test_posts_labels_reactions_and_records(self):
         claude_record(42, "7", status="needs_info", comment="### 🤖 orcamon\n\nNeed the 3MF.")
         issue = {"labels": [{"name": "bug"}]}
-        with mock.patch.object(publish, "post_comment", return_value="https://github.com/x#c") as post, \
+        with mock.patch.object(publish, "post_comment", return_value=("https://github.com/x#c", True)) as post, \
                 mock.patch.object(github, "get", return_value=issue), \
                 mock.patch.object(labels, "apply") as apply, \
                 mock.patch.object(github, "react") as react:
             self.assertEqual(publish.main([]), 0)
-        body_file = post.call_args[0][3]
-        self.assertEqual(os.path.dirname(body_file), common.evidence_dir(42))  # where ./ references point
-        self.assertFalse(os.path.exists(body_file))  # removed after posting: the history holds the text
+        self.assertIn("Need the 3MF.", post.call_args[0][2])
+        self.assertEqual(self.read_outputs()["replay_inputs"], "")
         apply.assert_called_once_with("OrcaSlicer/OrcaSlicer", 42, ["bug"], ["Need more information"],
                                       ["bot_cant_reproduce"])
         react.assert_called_once_with("OrcaSlicer/OrcaSlicer", "111", "+1")
@@ -335,7 +361,7 @@ class PublishMainTest(TempHome):
     def publish_on(self, issue, **record):
         """Publish a record on issue; (the comment, the labels added, the labels taken off)."""
         claude_record(42, "7", **record)
-        with mock.patch.object(publish, "post_comment", return_value="u"), \
+        with mock.patch.object(publish, "post_comment", return_value=("u", True)), \
                 mock.patch.object(github, "get", return_value=issue), mock.patch.object(github, "get_all", return_value=[]), \
                 mock.patch.object(labels, "apply") as apply, mock.patch.object(github, "react"):
             self.assertEqual(publish.main([]), 0)
@@ -372,23 +398,63 @@ class PublishMainTest(TempHome):
             publish.main([])
         post.assert_not_called()
 
-    def test_refuses_when_gh_changed(self):
-        gh = self.write(os.path.join(self.tmp, "gh"), "the real one")
-        os.environ.update(ORCAMON_GH=gh, ORCAMON_GH_SHA256=publish.sha256_file(gh),
-                          ORCAMON_ACTION_DIGEST=prepare.action_digest())
-        self.assertIsNone(publish.tampered())
-        self.write(gh, "planted")
-        self.assertEqual(publish.tampered(), "gh changed while Claude ran")
+    def test_the_replays_files_are_kept_and_missing_media_is_noted(self):
+        claude_record(42, "7", status="needs_info", comment="### 🤖 orcamon\n\nNeed the 3MF.")
+        packed = os.path.join(common.evidence_dir(42), "7-replay-inputs.zip")
+        with mock.patch.object(publish, "compose", return_value=("### 🤖 orcamon", ["/x/7-s.png", packed])), \
+                mock.patch.object(publish, "post_comment", return_value=("u", False)), \
+                mock.patch.object(github, "get", return_value={"labels": []}), \
+                mock.patch.object(labels, "apply"), mock.patch.object(github, "react"):
+            self.assertEqual(publish.main([]), 0)
+        self.assertEqual(self.read_outputs()["replay_inputs"], packed)
+        with open(report.summary_path(), encoding="utf-8") as f:
+            self.assertIn("Some screenshots or recordings are missing from it", f.read())
 
-    def test_gh_failure_falls_back_to_text_only(self):
-        body_file = self.write(os.path.join(common.evidence_dir(42), ".post.md"), "### hi\n\n![s](./7-s.png)\n")
-        failed = mock.Mock(returncode=1, stdout="", stderr="HTTP 403")
-        with mock.patch.object(publish.subprocess, "run", return_value=failed), \
+    def post(self, body, files, attach, token="a-persons-token"):
+        """(the comment posted, whether it has all its files, the upload mock) with attach as GitHub's storage."""
+        os.environ["ORCAMON_UPLOAD_TOKEN"] = token
+        with mock.patch.object(github, "get", return_value={"id": 5}), \
+                mock.patch.object(github, "attach", side_effect=attach) as up, \
                 mock.patch.object(github, "comment", return_value={"html_url": "u"}) as comment:
-            self.assertEqual(publish.post_comment("gh", "o/r", 42, body_file, ["/x/7-s.png"]), "u")
-        body = comment.call_args[0][2]
-        self.assertNotIn("7-s.png", body)
-        self.assertIn("could not be attached", body)
+            url, complete = publish.post_comment("o/r", 42, body, files)
+        self.assertEqual(url, "u")
+        return comment.call_args[0][2], complete, up
+
+    @staticmethod
+    def stored(repo_id, path, content_type, auth):
+        return "https://github.com/user-attachments/assets/" + os.path.basename(path).replace(".", "-")
+
+    def test_screenshots_and_recordings_show_in_the_comment(self):
+        at = "https://github.com/user-attachments/assets/"
+        body, complete, up = self.post(
+            "![the error](./7-s.png)\n![clip](./7-c.mp4)\nSee [it](./7-d.webm).\n\n" + publish.RECORDING + "\n",
+            ["/x/7-s.png", "/x/7-c.mp4", "/x/7-d.webm", "/x/7-repro.mp4", "/x/7-replay-inputs.zip"], self.stored)
+        self.assertTrue(complete)
+        self.assertEqual(body, f"![the error]({at}7-s-png)\n\n{at}7-c-mp4\n\nSee [it]({at}7-d-webm).\n\n"
+                               f"{publish.RECORDING}\n\n{at}7-repro-mp4\n")
+        self.assertEqual(up.call_args_list[0], mock.call(5, "/x/7-s.png", "image/png", "a-persons-token"))
+        self.assertEqual(up.call_count, 4)  # not the zip: the storage takes only images and videos
+
+    def test_a_file_github_refuses_is_left_out(self):
+        def attach(repo_id, path, content_type, auth):
+            if path.endswith(".mp4"):
+                raise github.GitHubError(422, "too large")
+            return self.stored(repo_id, path, content_type, auth)
+        body, complete, _ = self.post("![s](./7-s.png)\n\n" + publish.RECORDING + "\n", ["/x/7-s.png", "/x/7-repro.mp4"],
+                                      attach)
+        self.assertFalse(complete)
+        self.assertIn("assets/7-s-png)", body)
+        self.assertNotIn("Recording", body)
+        self.assertIn("Some of the bot's screenshots and recordings could not be attached", body)
+
+    def test_the_text_is_posted_when_nothing_can_be_uploaded(self):
+        for token, attach in (("", self.stored), ("a-persons-token", github.GitHubError(404, "Not Found")),
+                              ("a-persons-token", OSError("no network"))):
+            body, complete, up = self.post("### hi\n\n![s](./7-s.png)\n", ["/x/7-s.png"], attach, token)
+            self.assertFalse(complete)
+            self.assertEqual(body, "### hi\n\n<sub>The bot's screenshots and recordings could not be attached this "
+                                   "time.</sub>")
+            self.assertEqual(up.called, bool(token))
 
     def test_apply_takes_off_only_what_it_is_told(self):
         with mock.patch.object(github, "remove_label") as remove, mock.patch.object(github, "add_labels") as add, \
