@@ -150,7 +150,10 @@ def run(rdir, build, mark):
                     os.unlink(os.path.join(rdir, name))
         out["video"] = "repro.mp4" if os.path.isfile(video) else None  # publish posts it only when it is named here
         shutil.rmtree(kept, ignore_errors=True)
-        shutil.move(datadir, kept)  # its log is evidence
+        try:
+            shutil.copytree(os.path.join(datadir, "log"), os.path.join(kept, "log"))  # evidence
+        except OSError as e:  # such as when the app never started; the verdict stands without it
+            common.log(f"verify: no log of OrcaSlicer kept ({type(e).__name__})")
         shutil.rmtree(neutral, ignore_errors=True)
         out["screenshot"] = "verify-final.png" if os.path.isfile(os.path.join(rdir, "verify-final.png")) else None
     return out

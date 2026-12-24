@@ -188,19 +188,22 @@ def published_replay(path, idir, run):
     root, files = os.path.realpath(idir), {}
     rdir = os.path.join(root, ".work", str(run))
 
+    def inside(p):
+        return os.path.normcase(os.path.realpath(p)).startswith(os.path.normcase(root) + os.sep)
+
     def fix(v):
         if isinstance(v, list):
             return [fix(x) for x in v]
         if isinstance(v, dict):
             return {k: fix(x) for k, x in v.items()}
         full = v.replace("${replay_dir}", rdir) if isinstance(v, str) else ""
-        if not os.path.isabs(full) or not os.path.normcase(os.path.realpath(full)).startswith(os.path.normcase(root) + os.sep):
+        if not os.path.isabs(full) or not inside(full):
             return v
         name = os.path.basename(full)
         # Triage has moved what lay at the top of the run's folder.
-        for file in (os.path.realpath(full), os.path.join(root, "evidence", f"{run}-{name}")):
-            if os.path.isfile(file):
-                files.setdefault(name, file)
+        for file in (full, os.path.join(root, "evidence", f"{run}-{name}")):
+            if os.path.isfile(file) and inside(file):
+                files.setdefault(name, os.path.realpath(file))
         return "${replay_dir}/" + name
     text = json.dumps(fix(replay), indent=2, ensure_ascii=False)
     if common.names_machine(text):  # in a script, say: it would tell where the bot runs, and run nowhere else
@@ -237,7 +240,7 @@ def pack_inputs(files, idir, dest):
     something like a credential."""
     root = os.path.realpath(idir)
     own = os.path.join(root, "inputs") + os.sep
-    usable = {}
+    usable, left_out = {}, False
     for name, path in files.items():
         parts = os.path.relpath(path, root).split(os.sep)
         in_app = parts[0] == ".work" and "orca" in parts[2:3]  # .work/<run>/orca
@@ -246,11 +249,11 @@ def pack_inputs(files, idir, dest):
         reason = sanitize.file_has_script(path) or file_leaks(path)
         if reason:
             common.log(f"not attaching {name}: {reason}")
+            left_out = left_out or path.startswith(own)
             continue
         usable[name] = path
-    left_out = False
     if sum(map(os.path.getsize, usable.values())) > MAX_INPUTS:
-        left_out = any(p.startswith(own) for p in usable.values())
+        left_out = left_out or any(p.startswith(own) for p in usable.values())
         usable = {n: p for n, p in usable.items() if not p.startswith(own)}
     if not usable or sum(map(os.path.getsize, usable.values())) > MAX_INPUTS:
         return None, left_out

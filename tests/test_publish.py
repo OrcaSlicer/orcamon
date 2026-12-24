@@ -284,6 +284,30 @@ class ComposeTest(TempHome):
             self.assertEqual({n: zf.read(n).decode() for n in zf.namelist()},
                              {"cube.stl": "cube", "b.stl": "b", "own.stl": "from the reporter's orca.zip"})
 
+    @unittest.skipIf(common.this_os() == "Windows", "making a link takes a right there")
+    def test_a_link_out_of_the_issues_folder_isnt_followed(self):
+        os.makedirs(common.run_dir(42, "7"))
+        private = self.write(os.path.join(self.tmp, "private.json"), "{}")
+        link = os.path.join(common.run_dir(42, "7"), "printer.json")
+        os.symlink(private, link)
+        self.write(os.path.join(common.run_dir(42, "7"), "replay.json"),
+                   json.dumps({"steps": [{"tool": "preset_import", "args": {"path": "${replay_dir}/printer.json"}}]}))
+        triage.keep_evidence(common.run_dir(42, "7"), self.edir, "7")
+        self.assertEqual(self.compose_reproduced()[1], [])
+
+    def test_a_reporters_file_that_stays_out_of_the_zip_is_asked_for(self):
+        os.makedirs(os.path.join(self.idir, "inputs"))
+        big = os.path.join(self.idir, "inputs", "big.3mf")
+        with zipfile.ZipFile(big, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("3D/3dmodel.model", "x" * 5000)
+        self.replay_with([big, self.write(os.path.join(common.run_dir(42, "7"), "cube.stl"), "solid cube")])
+        with mock.patch.object(publish, "MAX_INPUTS", 3000):  # its zip is small, what is in it isn't
+            self.assertLess(os.path.getsize(big), 3000)
+            body, att = self.compose_reproduced()
+        with zipfile.ZipFile(att[-1]) as zf:
+            self.assertEqual(zf.namelist(), ["cube.stl"])
+        self.assertIn("replay-inputs zip and the issue's own files next to it", body)
+
     def test_nothing_is_put_together_where_the_replay_goes(self):
         for text in ("@<!-- replay -->reporter", "https:/<!-- replay -->/evil.example", "<!-- orca<!-- replay -->mon:needs_info -->",
                      "<!-- orca<!-- orcamon:x -->mon:needs_info -->", "<!-- orca[mon:needs_info](https://x.y) -->",
@@ -820,6 +844,7 @@ class VerifyRunTest(TempHome):
 
         def launched(build, datadir, env):
             self.datadir = datadir
+            self.write(os.path.join(datadir, "log", "debug.log.0"), "log")
             return launch(build, datadir, env)
         with mock.patch.object(app, "HARNESS", harness), mock.patch.object(verify, "time") as clock, \
                 mock.patch.object(app, "launch", side_effect=launched):
@@ -833,9 +858,15 @@ class VerifyRunTest(TempHome):
         # OrcaSlicer's pop-ups show its folder, and the video is public.
         self.assertNotIn(self.tmp, out["datadir"])
         self.assertFalse(os.path.exists(os.path.dirname(out["datadir"])))
-        self.assertTrue(os.path.isdir(os.path.join(common.run_dir(3, "9"), "orca", "verify-datadir")))  # with its log
+        self.assertEqual(os.listdir(os.path.join(common.run_dir(3, "9"), "orca", "verify-datadir", "log")), ["debug.log.0"])
         # The video opens on the app before the replay and stays on it after.
         self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [verify.LEAD_S, verify.HOLD_S])
+
+    def test_a_log_that_cant_be_kept_keeps_the_verdict(self):
+        with mock.patch.object(verify.shutil, "copytree", side_effect=PermissionError(13, "in use")):
+            out = self.verify()
+        self.assertEqual((out["verified"], out["video"]), (True, "repro.mp4"))
+        self.assertFalse(os.path.exists(os.path.dirname(out["datadir"])))
 
     def test_a_recording_that_never_ends_keeps_the_verdict(self):
         os.environ["FAKE_ENCODE_HANGS"] = "1"
