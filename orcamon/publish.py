@@ -31,7 +31,7 @@ import zipfile
 from . import builds, common, conversation, gate, github, hist, labels, prepare, report, sanitize, texts
 from .texts import clean_text, leaks
 
-STATUSES = ("out_of_scope", "cannot_test_here", "needs_info", "reproduced", "not_reproduced", "error")
+STATUSES = ("out_of_scope", "cannot_test_here", "needs_info", "reproduced", "not_reproduced", "answered", "error")
 # What a file of each kind has near its start, and where.
 MAGIC = {".png": (0, b"\x89PNG\r\n"), ".jpg": (0, b"\xff\xd8\xff"), ".jpeg": (0, b"\xff\xd8\xff"), ".gif": (0, b"GIF8"),
          ".webp": (8, b"WEBP"), ".webm": (0, b"\x1aE\xdf\xa3"), ".mp4": (4, b"ftyp"), ".mov": (4, b"ftyp")}
@@ -63,7 +63,8 @@ def validate(record):
     if status not in ("out_of_scope", "error"):
         if not isinstance(record.get("summary"), str):
             problems.append("summary must be a string")
-        if not isinstance(record.get("comment"), str) or not record["comment"].strip():
+        said = record.get("comment") or ""
+        if not isinstance(said, str) or (status != "answered" and not said.strip()):
             problems.append("comment must hold the comment to post")
     return problems
 
@@ -124,17 +125,44 @@ def will_close(record, issue, repo, number, fix=None, not_downloaded=()):
     on Claude's word alone. When in doubt, no: the result is posted and the issue stays open. fix: the pull
     request that fixes the bug in the tested build (confirmed_fix).
 
-    Neither closing result counts when the bot missed something the reporter gave: an attachment it
-    couldn't download (not_downloaded), or a comment or an edit made while the run was going."""
-    if not is_open(issue) or record["status"] not in ("needs_info", "not_reproduced") or not_downloaded:
+    A response that leaves the last verdict standing (answered) closes the issue when it is to the reporter
+    and that verdict was a request for information the issue still waits for. After a maintainer's request
+    it closes nothing: they have taken the issue up.
+
+    No result counts when the bot missed something the reporter gave: an attachment it couldn't download
+    (not_downloaded), or a comment or an edit made while the run was going."""
+    status = record["status"]
+    if not is_open(issue) or status not in ("needs_info", "not_reproduced", "answered") or not_downloaded:
         return False
-    if record["status"] == "needs_info":
+    if status == "not_reproduced":
+        settled = not_reproduced_counts(record, issue, fix)
+    else:
         # A question about a bug the bot has reproduced doesn't put the bug in doubt. `bug` says nothing
         # here: the issue form sets it on every report.
-        settled = labels.VERIFIED not in [lbl.get("name") for lbl in issue.get("labels") or []]
-    else:
-        settled = not_reproduced_counts(record, issue, fix)
+        names = [lbl.get("name") for lbl in issue.get("labels") or []]
+        settled = labels.VERIFIED not in names and (
+            status == "needs_info" or to_the_reporter() and waits_for_info(repo, number, names))
     return settled and not changed_since_read(repo, number, issue)
+
+
+def to_the_reporter():
+    """Whether the reporter's replies alone started this run, and no maintainer's command or run from the
+    Actions page."""
+    handled = requests_handled()
+    return bool(handled) and all(r.startswith("reply-") for r in handled)
+
+
+def waits_for_info(repo, number, names):
+    """Whether the bot's last result asked the reporter for information, on an issue with the labels names
+    that still carries that request's label."""
+    if labels.NEEDS_INFO not in names:
+        return False
+    try:
+        comments = github.get_all(f"repos/{repo}/issues/{number}/comments?per_page=100")
+    except (github.GitHubError, OSError):
+        return False
+    at = labels.last_result(comments)
+    return at is not None and labels.ANY_MARK.findall(comments[at].get("body") or "") == [labels.NEEDS_INFO_MARK]
 
 
 def changed_since_read(repo, number, issue):
@@ -481,8 +509,15 @@ def publish(number, run, repo, dry, result=None):
     verify = hist.last(records, "verify", run) or {}
     if record["status"] == "error":
         result["note"] = "Nothing to post"
-        common.log(f"status {record['status']}: nothing to post")
+        common.log("status error: nothing to post")
         react("-1")
+        return 0
+    if not str(record.get("comment") or record.get("scope_reason") or "").strip():
+        # An answer with nothing worth saying is this run's result, so its requests are handled.
+        result["note"] = "Nothing to post"
+        common.log(f"status {record['status']}: nothing to post")
+        hist.append(hpath, {"type": "published", **({"dry_run": True} if dry else {}), "status": record["status"],
+                            "labels": [], "handled": handled, "body": ""}, run)
         return 0
     build = os.environ.get("ORCAMON_BUILD")
     issue = issue_now(repo, number)

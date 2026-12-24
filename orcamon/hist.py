@@ -4,8 +4,8 @@ It is the issue's story, for the scripts and for people; Claude's own memory of 
 session (its id in session-id.txt). Records, in the order a run writes them:
 
   trigger    prepare          a request this run handles: the issue being opened, a maintainer's
-                              /bot orcamon command (who, their instructions), or a run started from
-                              the Actions page
+                              /bot orcamon command (who, their instructions), a run started from the
+                              Actions page, or the reporter's reply to the bot
   fetch      prepare          what's new: comments, attachments
   run_start  triage           the build, the OS, the OSes orcamon has runners on, the model and effort
   guard      orcamon-guard    a refused call
@@ -217,13 +217,19 @@ def claude_record_problems(record):
     if status not in ("out_of_scope", "error", None):
         if not record.get("summary"):
             problems.append(f"a {status} record needs a summary")
-        if not str(record.get("comment") or "").strip():
+        if status != "answered" and not str(record.get("comment") or "").strip():
             problems.append(f"a {status} record needs its comment (comment_file)")
     if status == "needs_info" and not record.get("missing_info"):
         problems.append("a needs_info record needs missing_info: what the reporter should add")
     if status == "not_reproduced" and not problems:
         problems += not_reproduced_problems(record, common.this_os(), fixed=bool(record.get("fixed_by")))
     return problems
+
+
+def takes_a_verdict(records):
+    """Whether this run handles the issue's opening, so that an answer alone isn't enough."""
+    run = str(common.current_run())
+    return any(r.get("type") == "trigger" and r.get("kind") == "opened" and r.get("run") == run for r in records)
 
 
 def cli_append(argv=None, stdin=None):
@@ -244,6 +250,8 @@ def cli_append(argv=None, stdin=None):
             problems = []
             if record.get("type") == "claude":
                 problems = claude_record_problems(record) or fix_problems(record) + ruling_problems(record)
+                if record.get("status") == "answered" and takes_a_verdict(read(path)):
+                    problems.append("this run handles a new issue, which takes a verdict: answered is for a later run")
             if problems:
                 raise ValueError("the record wasn't added: " + "; ".join(problems) +
                                  " (references/record.schema.json)")

@@ -38,7 +38,7 @@ def summarize(number, records, since):
         if (r.get("ts") or "") < since:
             continue
         t = r.get("type")
-        if t == "trigger" and r.get("kind") != "opened":
+        if t == "trigger" and r.get("kind") not in ("opened", "reply"):
             lines.append(f"- request ({r.get('kind')}, {r.get('by')}): {r.get('instructions')}")
         elif t == "claude":
             lines.append(f"- result: {r.get('status')}: {r.get('summary') or ''}")

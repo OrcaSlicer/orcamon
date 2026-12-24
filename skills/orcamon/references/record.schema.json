@@ -18,6 +18,7 @@
         "needs_info",
         "reproduced",
         "not_reproduced",
+        "answered",
         "error"
       ]
     },
@@ -117,7 +118,7 @@
     },
     "comment_file": {
       "type": "string",
-      "description": "<work dir>/comment.md: hist-append puts its text into \"comment\". Required except for out_of_scope and error."
+      "description": "<work dir>/comment.md: hist-append puts its text into \"comment\". Required except for out_of_scope and error. For answered, leave it out when there is nothing to say: then nothing is posted."
     },
     "comment": {
       "type": "string",

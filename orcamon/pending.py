@@ -7,9 +7,15 @@ because each run gathers its requests from the thread, not from the event that s
   command    each `/bot orcamon …` comment from someone with write access (checked again here), up to
              ORCAMON_REQUEST_MAX_AGE_DAYS (14) old
   dispatch   a run started from the Actions page, with its instructions
+  reply      the reporter's comment that started this run, which the gate found a point to act on in
 
 A request is handled once a `published` record lists it (the comment was posted, or written in a dry
-run). A request whose run failed stays unhandled, so the next run takes it.
+run, or the run found nothing worth saying). A request whose run failed stays unhandled, so the next run
+takes it.
+
+A reply is different, as every run reads the whole thread: only the event's own comment makes one, and not
+when an earlier run has read it, when the issue was closed meanwhile, or when replies have started
+ORCAMON_MAX_REPLY_RUNS (3) runs on the issue already. Its text is never an instruction.
 """
 
 import datetime as dt
@@ -24,6 +30,31 @@ def handled_ids(records):
         if r.get("type") == "published":
             out.update(str(i) for i in r.get("handled") or [])
     return out
+
+
+def read_by_a_run(records, comment_id):
+    """Whether a run that posted its result had read this comment."""
+    posted = {r.get("run") for r in records if r.get("type") == "published"}
+    return any(comment_id in (r.get("new_or_edited_comments") or []) for r in records
+               if r.get("type") == "fetch" and r.get("run") in posted)
+
+
+def by_reporter(issue, comment):
+    user = comment.get("user") or {}
+    return user.get("type") != "Bot" and user.get("login") == (issue.get("user") or {}).get("login")
+
+
+def reply_refused(records, issue, comment):
+    """Why the reporter's comment starts no run, or None when it starts one."""
+    if issue.get("state") != "open":
+        return "the issue is closed"
+    if read_by_a_run(records, comment["id"]):
+        return "an earlier run has read it"
+    ended = {r.get("run") for r in records if r.get("type") == "claude"}  # a run that failed doesn't count
+    runs = ended & {r.get("run") for r in records if r.get("type") == "trigger" and r.get("kind") == "reply"}
+    if len(runs) >= common.env_int("ORCAMON_MAX_REPLY_RUNS", 3):
+        return f"replies have started {len(runs)} runs on this issue already; a maintainer can start more"
+    return None
 
 
 def gather(records, issue, comments, repo, event_name, payload, run, roles=None):
@@ -56,6 +87,11 @@ def gather(records, issue, comments, repo, event_name, payload, run, roles=None)
         out.append({"id": f"dispatch-{run}", "kind": "dispatch", "by": (payload.get("sender") or {}).get("login"),
                     "created_at": common.iso(common.utcnow()),
                     "instructions": (inputs.get("instructions") or "").strip() or "(none: run the issue again)"})
+    comment = payload.get("comment") or {}
+    if (event_name == "issue_comment" and str(comment.get("id")) not in done | {r["id"] for r in out}
+            and by_reporter(issue, comment) and not reply_refused(records, issue, comment)):
+        out.append({"id": f"reply-{comment['id']}", "kind": "reply", "by": comment["user"]["login"],
+                    "created_at": comment.get("created_at"), "url": comment.get("html_url"), "instructions": ""})
     out.sort(key=lambda r: r.get("created_at") or "")
     return out
 

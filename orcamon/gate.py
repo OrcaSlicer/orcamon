@@ -1,11 +1,20 @@
 """gate: whether this event gets a run, and on which OS. The workflow's first job, on any orcamon runner.
 
+It answers one of two questions, and its reasoning goes into the run's summary either way. For an issue that is
+new, or that a maintainer starts a run on: is it the bot's business? For what the reporter writes later: does it
+call for the bot to act?
+
 - A new issue: skipped quietly when it's a pull request, a bot's, locked or already closed. Otherwise
   Haiku, with no tools, reads it and says whether it may be an app bug. When it says no, the gate posts
   Haiku's reason (texts.out_of_scope) and labels the issue bot_out_of_scope, so the reporter knows the
   bot saw it and why it did nothing; a maintainer who disagrees comments `/bot orcamon`.
 - `/bot orcamon …`: from someone with write access or above (ORCAMON_ALLOW_TRIAGE=1 lets the triage
-  role in too), checked through the API. The gate reacts 👀; no Haiku.
+  role in too), checked through the API. The gate reacts 🚀; no Haiku.
+- The reporter's comment on an open issue: Haiku reads the bot's last result and everything written since, and
+  says whether the reporter brings a point for the bot to act on: an objection with a reason, new information, a
+  question. An acknowledgement or a complaint gets no run. The gate reacts 🚀 when a run starts and 👀 when none
+  does (not to a comment edited while Haiku read it), and posts nothing. After a no, the reporter's next comment
+  asks again, about all of them together.
 - workflow_dispatch with an issue number: a maintainer starting a run from the Actions page. With its
   "Check scope with Haiku first" box ticked (gate: true), Haiku reads the issue as for a new one, and a
   no ends the run with Haiku's reason in the summary, posting nothing; unticked, the run starts whatever
@@ -30,6 +39,7 @@ GATE_MODEL = "claude-haiku-5-5"
 OS_WORDS = {"linux": "Linux", "macos": "macOS", "mac os": "macOS", "osx": "macOS", "os x": "macOS", "mac": "macOS",
             "windows": "Windows", "win": "Windows"}
 NO_REASON = "Haiku gave no reason that can be shown"
+FIRST_RESULT_S = 2 * 3600  # by when a new issue has the bot's result, with time to wait for a runner
 SCHEMA = {"type": "object", "properties": {"run": {"type": "boolean"}, "reason": {"type": "string"}},
           "required": ["run", "reason"]}
 
@@ -73,13 +83,35 @@ def choose_os(listed, requested, available):
 
 # ---- Haiku ---------------------------------------------------------------------------------------
 
-def prompt(issue):
-    with open(os.path.join(common.action_dir(), "prompts", "gate.md"), encoding="utf-8") as f:
+def fill(name, **values):
+    """prompts/<name> with each {key} replaced by its value. Values are GitHub text, so a {key} in one stays."""
+    with open(os.path.join(common.action_dir(), "prompts", name), encoding="utf-8") as f:
         template = f.read()
-    labels = ", ".join(lbl.get("name", "") for lbl in issue.get("labels", [])) or "none"
-    body = (issue.get("body") or "(no description)")[:20000]
-    return (template.replace("{title}", issue.get("title") or "").replace("{labels}", labels)
-            .replace("{body}", body))
+    return re.sub(r"\{(\w+)\}", lambda m: values.get(m.group(1), m.group(0)), template)
+
+
+def prompt(issue):
+    """The question about a new issue: is it for the bot?"""
+    return fill("gate.md", title=issue.get("title") or "", body=(issue.get("body") or "(no description)")[:20000],
+                labels=", ".join(lbl.get("name", "") for lbl in issue.get("labels") or []) or "none")
+
+
+def reply_prompt(issue, comments, comment_id):
+    """The question about the reporter's comment comment_id, with everything written since the result it follows:
+    does it call for the bot to act? A run that was going may have posted a newer result without reading it."""
+    asked = next((i for i, c in enumerate(comments) if c.get("id") == comment_id), len(comments))
+    at = labels.last_result(comments[:asked])
+    since = comments if at is None else comments[at + 1:]
+    reporter = (issue.get("user") or {}).get("login")
+
+    def who(c):
+        login = (c.get("user") or {}).get("login", "?")
+        return "the reporter" if login == reporter else f"{login} ({(c.get('author_association') or 'none').lower()})"
+    # The newest matter most, and an email reply quotes what it answers below its own text.
+    written = "\n\n".join(f"## By {who(c)}\n\n{(c.get('body') or '').strip()[:4000]}" for c in since[-15:])
+    return fill("reply.md", title=issue.get("title") or "", body=(issue.get("body") or "(no description)")[:8000],
+                result="(none yet: its first run may still be going)" if at is None else comments[at]["body"][:8000],
+                comments=written)
 
 
 def parse_answer(stdout):
@@ -103,13 +135,13 @@ def parse_answer(stdout):
     return answer["run"], texts.fit_reason(answer.get("reason"))
 
 
-def ask_haiku(issue):
-    """(run, reason). Haiku has no tools, no session and no GitHub token. When it can't answer, the
-    issue runs: the triage decides then."""
+def ask_haiku(question):
+    """(run, reason) for a prompt. Haiku has no tools, no session and no GitHub token. When it can't answer,
+    the issue runs: the triage decides then."""
     model = os.environ.get("ORCAMON_GATE_MODEL") or GATE_MODEL
     with tempfile.TemporaryDirectory() as config:
         env = dict(common.without(os.environ, common.GITHUB_SECRETS), CLAUDE_CONFIG_DIR=config)
-        cmd = [tools.claude(), "-p", prompt(issue), "--model", model, "--tools", "", "--output-format", "json",
+        cmd = [tools.claude(), "-p", question, "--model", model, "--tools", "", "--output-format", "json",
                "--json-schema", json.dumps(SCHEMA), "--no-session-persistence", "--disable-slash-commands",
                "--strict-mcp-config"]
         try:
@@ -125,8 +157,39 @@ def ask_haiku(issue):
 
 # ---- deciding ------------------------------------------------------------------------------------
 
+def decide_reply(repo, number, comment_id, out):
+    """Fill out for the reporter's comment."""
+    issue = github.get(f"repos/{repo}/issues/{number}")  # "Close with comment" sends its event before it closes
+    if issue.get("state") != "open" or issue.get("locked"):
+        out["reason"] = "the reporter's comment: the issue is closed or locked"
+        return out
+    comments = github.get_all(f"repos/{repo}/issues/{number}/comments?per_page=100")
+    age = (common.utcnow() - common.parse_iso(issue["created_at"])).total_seconds()
+    if labels.last_result(comments) is None and age > FIRST_RESULT_S:
+        out["reason"] = "the reporter's comment: the bot has posted no result on this issue"
+        return out
+    run, reason = ask_haiku(reply_prompt(issue, comments, comment_id))
+    read = next((c for c in comments if c.get("id") == comment_id), {})
+    out.update(run=run, reason=f"the reporter's comment: {reason or NO_REASON}", react=comment_id,
+               read_at=read.get("updated_at"), os=choose_os(issue_oses(issue.get("body")), None, available_oses()))
+    return out
+
+
+def reaction(repo, d):
+    """The reaction to the comment d["react"], or None for none. READ_REACTION tells the auto-close workflow that
+    the reply brought nothing, so a reply edited since Haiku read it, perhaps to add the file, doesn't get it."""
+    if d["run"]:
+        return labels.RUN_REACTION
+    try:
+        now = github.get(f"repos/{repo}/issues/comments/{d['react']}").get("updated_at")
+    except (github.GitHubError, OSError):
+        return None
+    return labels.READ_REACTION if now == d.get("read_at") else None
+
+
 def decide(event_name, payload, repo):
-    """{"run": bool, "os": …, "reason": …, "post": text to post or None, "react": comment id or None}."""
+    """{"run": bool, "os": …, "reason": …, "post": text to post or None, "react": comment id or None}, and for
+    the reporter's comment "read_at": when it was last edited, as Haiku read it."""
     issue = payload.get("issue") or {}
     out = {"run": False, "os": None, "reason": "", "post": None, "react": None}
     if event_name == "workflow_dispatch":
@@ -140,7 +203,7 @@ def decide(event_name, payload, repo):
         out.update(run="pull_request" not in issue, reason="started from the Actions page",
                    os=choose_os(issue_oses(issue.get("body")), requested_os(instructions), available_oses()))
         if out["run"] and str(inputs.get("gate", "")).lower() == "true":
-            run, reason = ask_haiku(issue)
+            run, reason = ask_haiku(prompt(issue))
             if not run:
                 out.update(run=False, reason=f"Haiku: not an app bug ({reason or NO_REASON}); to run it anyway, untick "
                                              "\"Check scope with Haiku first\"")
@@ -157,28 +220,35 @@ def decide(event_name, payload, repo):
         elif issue.get("state") != "open":
             out["reason"] = "the issue is closed"
         else:
-            run, reason = ask_haiku(issue)
+            run, reason = ask_haiku(prompt(issue))
             out.update(run=run, reason=reason or NO_REASON, post=None if run else texts.out_of_scope(reason),
                        os=choose_os(issue_oses(issue.get("body")), None, available_oses()))
         return out
     if event_name == "issue_comment":
         c = payload.get("comment") or {}
         user = c.get("user") or {}
-        if payload.get("action") != "created" or not BOT_COMMAND.match(c.get("body") or ""):
-            out["reason"] = "not a /bot orcamon command"
+        by_reporter = user.get("login") == (issue.get("user") or {}).get("login")
+        if payload.get("action") != "created":
+            out["reason"] = f"issue_comment {payload.get('action')}"
         elif user.get("type") == "Bot":
             out["reason"] = "a bot's comment"
         elif "pull_request" in issue:
             out["reason"] = "pull requests come in a later phase"
-        else:
+        elif BOT_COMMAND.match(c.get("body") or ""):
             role = github.permission(repo, user.get("login", ""))
             allowed = github.WRITERS + (("triage",) if common.env_flag("ORCAMON_ALLOW_TRIAGE") else ())
-            if role not in allowed:
-                out["reason"] = f"the commenter's role is {role}"
-            else:
+            if role in allowed:
                 instructions = BOT_COMMAND.sub("", c.get("body") or "", count=1)
                 out.update(run=True, reason=f"/bot orcamon from a {role}", react=c.get("id"),
                            os=choose_os(issue_oses(issue.get("body")), requested_os(instructions), available_oses()))
+            elif by_reporter:
+                return decide_reply(repo, issue["number"], c.get("id"), out)
+            else:
+                out["reason"] = f"the commenter's role is {role}"
+        elif by_reporter:
+            return decide_reply(repo, issue["number"], c.get("id"), out)
+        else:
+            out["reason"] = "neither a /bot orcamon command nor the reporter's comment"
         return out
     out["reason"] = f"event {event_name}"
     return out
@@ -189,8 +259,9 @@ def main(argv=None):
     payload = common.event()
     d = decide(event_name, payload, repo)
     number = (payload.get("issue") or {}).get("number") or (payload.get("inputs") or {}).get("issue")
-    if d["react"] and not common.dry_run():
-        github.react(repo, d["react"], "eyes")
+    how = reaction(repo, d) if d["react"] and not common.dry_run() else None
+    if how:
+        github.react(repo, d["react"], how)
     if d["post"]:
         if common.dry_run():
             common.log(f"dry run: would post {d['post']!r} and add the label {labels.OUT_OF_SCOPE}")
