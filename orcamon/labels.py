@@ -48,11 +48,6 @@ def last_result(comments):
                 and ANY_MARK.search(c.get("body") or "")), default=None)
 
 
-def names(issue):
-    """The names of an issue's labels."""
-    return [lbl.get("name", "") for lbl in issue.get("labels") or []]
-
-
 def for_status(status, closes=False, by_design=None):
     """(labels to add, labels to take off) for a run that ends with status. closes: the issue closes on
     the result unless someone objects or answers. bot_cant_reproduce goes only with such a result: the

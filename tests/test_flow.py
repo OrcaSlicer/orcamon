@@ -8,7 +8,7 @@ from unittest import mock
 
 from helpers import TempHome
 
-from orcamon import common, conversation, gate, github, hist, labels, pending, texts
+from orcamon import common, conversation, gate, github, hist, labels, pending, prepare, texts
 
 FORM = """### Is there an existing issue for this problem?
 
@@ -193,6 +193,21 @@ class GateTest(TempHome):
         self.assertLess(question.index("I'll upload it tonight"), question.index("## By maint (member)\n\nPlease do"))
         self.assertLess(question.index("Please do"), question.index("a.3mf"))
 
+    def test_a_reply_a_newer_result_didnt_read_is_judged(self):
+        before = {"id": 51, "body": "a.3mf", "user": {"login": "rep", "type": "User"}}
+        newer = dict(self.RESULT, id=56, body=f"{labels.RESULT_MARK}\nTested a.3mf.")
+        issue = dict(self.ISSUE, created_at="2026-12-20T10:00:00Z")
+        reply = {"id": 55, "body": "Wrong file, take b.3mf", "user": {"login": "rep", "type": "User"}}
+        question = gate.reply_prompt(issue, [self.RESULT, before, reply, newer], 55)
+        written = question[question.index("# Written since then"):]
+        self.assertIn("Wrong file, take b.3mf", written)
+        self.assertIn("Tested a.3mf.", written)
+
+    def test_only_the_bots_own_comment_is_a_result(self):
+        pasted = {"id": 52, "body": self.RESULT["body"], "user": {"login": "rep", "type": "User"}}
+        self.assertEqual(labels.last_result([self.RESULT, pasted]), 0)
+        self.assertIsNone(labels.last_result([pasted]))
+
     def test_comments_that_ask_haiku_nothing(self):
         for why, args, more in (("not the reporter", (self.RESULT,), {"login": "someone"}),
                                 ("closed meanwhile", (self.RESULT,), {"state": "closed"}),
@@ -318,8 +333,28 @@ class PendingTest(TempHome):
         self.assertEqual([r["id"] for r in self.reply([opened], comment, issue=verified)], ["reply-200"])
         self.assertEqual(self.reply([opened], comment, issue={"state": "closed"}), [])
         replies = [{"type": "trigger", "run": run, "kind": "reply"} for run in ("2", "3", "3", "4")]
-        self.assertEqual([r["id"] for r in self.reply([opened, *replies[:3]], comment)], ["reply-200"])
-        self.assertEqual(self.reply([opened, *replies], comment), [])
+        ended = [{"type": "claude", "run": run, "status": "answered"} for run in ("1", "2", "3", "4")]
+        self.assertEqual([r["id"] for r in self.reply([opened, *replies[:3], *ended], comment)], ["reply-200"])
+        self.assertEqual(self.reply([opened, *replies, *ended], comment), [])
+        self.assertEqual([r["id"] for r in self.reply([opened, *replies, *ended[:3]], comment)], ["reply-200"])  # 4 failed
+
+    def test_the_summary_says_why_a_reply_starts_no_run(self):
+        records = [{"type": "published", "run": "1", "handled": ["opened"]}]
+        for run in ("2", "3", "4"):
+            records += [{"type": "trigger", "run": run, "kind": "reply"}, {"type": "claude", "run": run}]
+        comment = self.comment(200, "a.3mf", login="rep")
+        summary = os.path.join(self.tmp, "summary.md")
+        os.environ["GITHUB_STEP_SUMMARY"] = summary
+        self.outputs()
+        self.event("issue_comment", {"issue": self.ISSUE, "comment": comment})
+        with mock.patch.object(conversation, "restore", return_value="restored"), \
+                mock.patch.object(conversation, "records", return_value=records), \
+                mock.patch.object(github, "get", return_value=dict(self.ISSUE, state="open")), \
+                mock.patch.object(github, "get_all", return_value=[comment]):
+            self.assertEqual(prepare.main([]), 0)
+        self.assertEqual(self.read_outputs()["skip"], "true")
+        with open(summary, encoding="utf-8") as f:
+            self.assertIn("replies have started 3 runs", f.read())
 
     def test_runs_today(self):
         recs = [{"type": "run_start", "ts": "2026-12-21T01:00:00Z"}, {"type": "run_start", "ts": "2026-12-20T01:00:00Z"}]

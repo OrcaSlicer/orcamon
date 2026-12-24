@@ -108,7 +108,7 @@ links the commands it answers, without @mentions, and each gets 👍. A request 
 
 Three other limits:
 - An issue gets at most 5 runs a day.
-- Replies start at most 3 runs on an issue. After that, it takes a maintainer.
+- Replies start at most 3 runs on an issue, not counting runs that failed. After that, it takes a maintainer.
 - A brand-new issue waits until it is 2 minutes old, so the reporter's first edits land.
 
 ## The machine's cache

@@ -114,7 +114,10 @@ def main(argv=None):
     today = common.utcnow().strftime("%Y-%m-%d")
     skip = None
     if not requests:
-        skip = "nothing new to do: every request has been handled"
+        comment = payload.get("comment") or {}
+        why = pending.by_reporter(issue, comment) and pending.reply_refused(records, issue, comment)
+        skip = f"the reporter's comment starts no run: {why}" if why else \
+            "nothing new to do: every request has been handled"
     elif "pull_request" in issue:
         skip = "a pull request"
     elif pending.runs_today(records, today) >= common.env_int("ORCAMON_MAX_RUNS_PER_ISSUE_DAY", 5):

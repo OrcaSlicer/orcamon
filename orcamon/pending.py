@@ -38,24 +38,22 @@ def read_by_a_run(records, comment_id):
                if r.get("type") == "fetch" and r.get("run") in posted)
 
 
-def reply_request(records, issue, comment):
-    """The request of a reporter's comment, or None when it starts no run."""
+def by_reporter(issue, comment):
     user = comment.get("user") or {}
-    if user.get("type") == "Bot" or user.get("login") != (issue.get("user") or {}).get("login"):
-        return None
-    runs = {r.get("run") for r in records if r.get("type") == "trigger" and r.get("kind") == "reply"}
-    why_not = None
+    return user.get("type") != "Bot" and user.get("login") == (issue.get("user") or {}).get("login")
+
+
+def reply_refused(records, issue, comment):
+    """Why the reporter's comment starts no run, or None when it starts one."""
     if issue.get("state") != "open":
-        why_not = "the issue is closed"
-    elif read_by_a_run(records, comment["id"]):
-        why_not = "an earlier run has read it"
-    elif len(runs) >= common.env_int("ORCAMON_MAX_REPLY_RUNS", 3):
-        why_not = f"replies have started {len(runs)} runs already"
-    if why_not:
-        common.log(f"the reporter's comment starts no run: {why_not}")
-        return None
-    return {"id": f"reply-{comment['id']}", "kind": "reply", "by": user.get("login"),
-            "created_at": comment.get("created_at"), "url": comment.get("html_url"), "instructions": ""}
+        return "the issue is closed"
+    if read_by_a_run(records, comment["id"]):
+        return "an earlier run has read it"
+    ended = {r.get("run") for r in records if r.get("type") == "claude"}  # a run that failed doesn't count
+    runs = ended & {r.get("run") for r in records if r.get("type") == "trigger" and r.get("kind") == "reply"}
+    if len(runs) >= common.env_int("ORCAMON_MAX_REPLY_RUNS", 3):
+        return f"replies have started {len(runs)} runs on this issue already; a maintainer can start more"
+    return None
 
 
 def gather(records, issue, comments, repo, event_name, payload, run, roles=None):
@@ -89,9 +87,10 @@ def gather(records, issue, comments, repo, event_name, payload, run, roles=None)
                     "created_at": common.iso(common.utcnow()),
                     "instructions": (inputs.get("instructions") or "").strip() or "(none: run the issue again)"})
     comment = payload.get("comment") or {}
-    if event_name == "issue_comment" and str(comment.get("id")) not in done | {r["id"] for r in out}:
-        reply = reply_request(records, issue, comment)
-        out += [reply] if reply else []
+    if (event_name == "issue_comment" and str(comment.get("id")) not in done | {r["id"] for r in out}
+            and by_reporter(issue, comment) and not reply_refused(records, issue, comment)):
+        out.append({"id": f"reply-{comment['id']}", "kind": "reply", "by": comment["user"]["login"],
+                    "created_at": comment.get("created_at"), "url": comment.get("html_url"), "instructions": ""})
     out.sort(key=lambda r: r.get("created_at") or "")
     return out
 

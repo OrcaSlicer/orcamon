@@ -250,7 +250,7 @@ def cli_append(argv=None, stdin=None):
             problems = []
             if record.get("type") == "claude":
                 problems = claude_record_problems(record) or fix_problems(record) + ruling_problems(record)
-                if record["status"] == "answered" and takes_a_verdict(read(path)):
+                if record.get("status") == "answered" and takes_a_verdict(read(path)):
                     problems.append("this run handles a new issue, which takes a verdict: answered is for a later run")
             if problems:
                 raise ValueError("the record wasn't added: " + "; ".join(problems) +

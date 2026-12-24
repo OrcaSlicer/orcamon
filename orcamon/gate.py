@@ -91,13 +91,15 @@ def fill(name, **values):
 
 def prompt(issue):
     """The question about a new issue: is it for the bot?"""
-    return fill("gate.md", title=issue.get("title") or "", labels=", ".join(labels.names(issue)) or "none",
-                body=(issue.get("body") or "(no description)")[:20000])
+    return fill("gate.md", title=issue.get("title") or "", body=(issue.get("body") or "(no description)")[:20000],
+                labels=", ".join(lbl.get("name", "") for lbl in issue.get("labels") or []) or "none")
 
 
-def reply_prompt(issue, comments):
-    """The question about the reporter's comments: do they call for the bot to act?"""
-    at = labels.last_result(comments)
+def reply_prompt(issue, comments, comment_id):
+    """The question about the reporter's comment comment_id, with everything written since the result it follows:
+    does it call for the bot to act? A run that was going may have posted a newer result without reading it."""
+    asked = next((i for i, c in enumerate(comments) if c.get("id") == comment_id), len(comments))
+    at = labels.last_result(comments[:asked])
     since = comments if at is None else comments[at + 1:]
     reporter = (issue.get("user") or {}).get("login")
 
@@ -165,7 +167,7 @@ def decide_reply(repo, number, comment_id, out):
     if labels.last_result(comments) is None and age > FIRST_RESULT_S:
         out["reason"] = "the reporter's comment: the bot has posted no result on this issue"
         return out
-    run, reason = ask_haiku(reply_prompt(issue, comments))
+    run, reason = ask_haiku(reply_prompt(issue, comments, comment_id))
     out.update(run=run, reason=f"the reporter's comment: {reason or NO_REASON}", react=comment_id,
                os=choose_os(issue_oses(issue.get("body")), None, available_oses()))
     return out

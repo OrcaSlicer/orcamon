@@ -373,7 +373,8 @@ which nobody saw: write as if it didn't exist.
 
 **Before you record, read the comment against your evidence.** Every claim in it (a number, a
 setting's value, where or when something happens) must come from a check you ran or a picture you
-took in this run. Cut or narrow any that doesn't, and any that your own output contradicts. Write as
+took in this run. A response to what was said may also rest on your earlier evidence, the source or the
+thread: then say which. Cut or narrow any claim that rests on none of these, and any that your own output contradicts. Write as
 "the bot" throughout.
 
 Then append your record (`references/record.schema.json`) and end:
