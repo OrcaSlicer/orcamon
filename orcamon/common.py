@@ -31,6 +31,8 @@ CLAUDE_SECRETS = ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUT
 GITHUB_SECRETS = ("GH_TOKEN", "GITHUB_TOKEN", "ACTIONS_RUNTIME_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
                   "ACTIONS_ID_TOKEN_REQUEST_URL", "ACTIONS_RESULTS_URL", "ACTIONS_CACHE_URL", "ORCAMON_READ_TOKEN",
                   "ORCAMON_UPLOAD_TOKEN")
+# Files the runner reads after a step: what is written there reaches the next steps.
+STEP_FILES = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
 # Anthropic keys and tokens (sk-ant-api03-, sk-ant-oat01-, …) and GitHub tokens.
 SECRET_RE = re.compile(r"sk-ant-[A-Za-z0-9_-]{8,}|\bgh[pousr]_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}")
 OSES = ("Linux", "macOS", "Windows")

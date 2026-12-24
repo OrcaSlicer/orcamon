@@ -164,7 +164,8 @@ def last_used(folder):
 def cleanup(kind, keep_days, keep=(), now=None):
     """Remove the folders under <cache>/<kind> unused for keep_days days, but for those named in keep.
     A folder in use is skipped: each removal holds that folder's lock, which users take while they
-    start it, and Windows refuses to delete a running program anyway. Returns the names removed."""
+    start it, and Windows refuses to delete a running program anyway. Its last use is read again under the
+    lock, as another runner may have taken the folder up meanwhile. Returns the names removed."""
     base = path(kind)
     if keep_days <= 0 or not os.path.isdir(base):
         return []
@@ -176,6 +177,8 @@ def cleanup(kind, keep_days, keep=(), now=None):
             continue
         try:
             with lock(f"{kind}-{name}", timeout=1):
+                if last_used(folder) >= cutoff:
+                    continue
                 common.rmtree(folder)
         except OSError:
             continue

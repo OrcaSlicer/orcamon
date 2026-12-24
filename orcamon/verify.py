@@ -4,9 +4,10 @@ The replay ends with an expect that asserts the correct behaviour, so on a build
 fail exactly there, with an expect reason. That, and only that, is "verified". The run is recorded
 (H.264 MP4, captions on) for the report.
 
-The recording is public, and OrcaSlicer's pop-ups show full paths ("Exported successfully"). So the app's
-data folder, where a replay exports to, is in a folder whose path names neither the machine's account nor
-the runner, and a recording that shows such a path all the same is not kept.
+The recording is public, and OrcaSlicer's pop-ups show full paths ("Exported successfully"). So the check runs
+on copies: the app's data folder, the replay and the files it uses are in a folder whose path names neither the
+machine's account nor the runner. A recording is not kept when the replay names such a path all the same, when a
+pop-up shows one at its end, or when OrcaSlicer can't say.
 """
 
 import json
@@ -56,19 +57,63 @@ def _json_prefix(text):
 
 
 def neutral_folder():
-    """A new folder for the check's app, with a path that says nothing about this machine. The system's own
-    temporary folder won't do: on Windows it is in the account's profile."""
+    """A new folder for the check, with a path that says nothing about this machine. The system's own temporary
+    folder won't do: on Windows it is in the account's profile."""
     base = os.environ.get("ProgramData") or "C:\\ProgramData" if common.this_os() == "Windows" else "/tmp"
     return tempfile.mkdtemp(prefix="orcaslicer-", dir=base)
 
 
-def shows_machine_path(env):
-    """Whether one of OrcaSlicer's pop-ups shows a path in this run's folder or the account's."""
-    _, stdout, _ = _harness(["call", "app_state", "{}"], env, 60)
-    notes = (_json_prefix(stdout) or {}).get("notifications") or []
-    text = "\n".join(str(n.get("text")) for n in notes if isinstance(n, dict))
+def strings(value, change):
+    """value with change applied to every string in it."""
+    if isinstance(value, str):
+        return change(value)
+    if isinstance(value, list):
+        return [strings(v, change) for v in value]
+    if isinstance(value, dict):
+        return {k: strings(v, change) for k, v in value.items()}
+    return value
+
+
+def move_replay(replay, rdir, folder):
+    """Copy the replay into folder, with the files it uses and every path into the issue's folder pointing to
+    the copies: OrcaSlicer shows the paths it is given. Returns the copy's path."""
+    idir, moved = os.path.dirname(os.path.dirname(rdir)), os.path.join(folder, "issue")
+    roots = {idir, os.path.realpath(idir)}
+    roots |= {r.replace(os.sep, "/") for r in roots}
+
+    def change(text):
+        text = text.replace("${replay_dir}", rdir)
+        for root in sorted(roots, key=len, reverse=True):
+            text = text.replace(root, moved)
+        return text
+    replay = strings(replay, change)
+    text = json.dumps(replay, ensure_ascii=False)
+    for top in (os.path.join(idir, "inputs"), rdir):
+        for parent, dirs, files in os.walk(top):
+            dirs[:] = [d for d in dirs if d not in (".originals", "orca")]
+            there = os.path.join(moved, os.path.relpath(parent, idir))
+            os.makedirs(there, exist_ok=True)  # a replay may write there, too
+            for name in files:
+                if json.dumps(name, ensure_ascii=False)[1:-1] in text:
+                    shutil.copyfile(os.path.join(parent, name), os.path.join(there, name))
+    path = os.path.join(moved, os.path.relpath(rdir, idir), "replay.json")
+    common.write_json(path, replay)
+    return path
+
+
+def names_machine(text):
+    """Whether text holds a path in this run's folder or in the account's, however it is written."""
+    def plain(s):
+        return s.replace("\\", "/").replace("//", "/").casefold()
     own = (common.home(), os.path.realpath(common.home()), os.path.expanduser("~"))
-    return any(len(p) > 1 and p in text for p in own)
+    return any(len(p) > 1 and plain(p) in plain(text) for p in own)
+
+
+def shows_machine(env):
+    """Whether a pop-up on OrcaSlicer's screen shows such a path; yes, too, when it can't say."""
+    rc, stdout, _ = _harness(["call", "app_state", "{}"], env, 60)
+    notes = (_json_prefix(stdout) or {}).get("notifications") if rc == 0 else None
+    return not isinstance(notes, list) or names_machine(json.dumps(notes, ensure_ascii=False))
 
 
 def finish_recording(env):
@@ -86,46 +131,73 @@ def finish_recording(env):
 def run(rdir, build, mark):
     """Verify the replay in rdir/replay.json with build (a builds.Build); returns the outcome for the
     history. The recording (repro.mp4) and the final screenshot (verify-final.png) are left in rdir."""
-    replay_path = os.path.join(rdir, "replay.json")
-    out = {"ran": False, "build": build.name, "verified": False}
-    replay = common.read_json(replay_path)
+    out = {"ran": False, "build": build.name, "verified": False, "video": None, "screenshot": None}
+    replay = common.read_json(os.path.join(rdir, "replay.json"))
     if not isinstance(replay, dict):
-        out.update(outcome="error", detail="no readable replay.json")
-        return out
+        return dict(out, outcome="error", detail="no readable replay.json")
     reason = guard.check_replay(replay, rdir)
     if reason:  # Claude wrote this replay after reading untrusted text: never run what the guard refuses
-        out.update(outcome="refused", detail=f"the guard refused the replay ({reason})")
-        return out
-    orca = os.path.join(rdir, "orca")
-    neutral, kept = neutral_folder(), os.path.join(orca, "verify-datadir")
-    datadir = os.path.join(neutral, "data")
+        return dict(out, outcome="refused", detail=f"the guard refused the replay ({reason})")
+    media = {"video": "repro.mp4", "screenshot": "verify-final.png"}
+    for name in media.values():  # only this check's own, never one Claude left
+        if os.path.lexists(os.path.join(rdir, name)):
+            os.unlink(os.path.join(rdir, name))
+    folder, may_post = None, False
+    try:
+        folder = neutral_folder()
+        path = move_replay(replay, rdir, folder)
+        may_post = _check(rdir, build, mark, replay, path, os.path.join(folder, "data"), out)
+    except OSError as e:
+        out.setdefault("outcome", "error")
+        out.setdefault("detail", f"{type(e).__name__}: {e.strerror}")
+    finally:
+        for key, name in media.items():
+            if os.path.isfile(os.path.join(rdir, name)):
+                if may_post:
+                    out[key] = name
+                else:
+                    os.unlink(os.path.join(rdir, name))
+        if folder:
+            log = os.path.join(rdir, "orca", "verify-datadir", "log")  # what triage keeps of the check's app
+            shutil.rmtree(log, ignore_errors=True)
+            try:
+                shutil.copytree(os.path.join(folder, "data", "log"), log)
+            except (OSError, shutil.Error):
+                pass  # the app never started
+            common.rmtree(folder)
+    return out
+
+
+def _check(rdir, build, mark, replay, path, datadir, out):
+    """Run the replay at path in a fresh app on datadir and record it, with the verdict into out. Returns whether
+    the recording and the screenshot may be posted: neither the replay nor a pop-up names this machine."""
     os.makedirs(datadir)
+    orca = os.path.join(rdir, "orca")
     os.makedirs(orca, exist_ok=True)
     env = dict(app.app_env(os.path.join(orca, "verify-session.json")), ORCAMON_MARK=mark)
-    video = os.path.join(rdir, "repro.mp4")
-    for path in (video, os.path.join(rdir, "verify-final.png")):  # only this check's own, never one Claude left
-        if os.path.lexists(path):
-            os.unlink(path)
-    path_shown = False
+    # A pop-up can come and go during the replay, so a recording of one that names such a path isn't posted.
+    named, clean = names_machine(json.dumps(common.read_json(path), ensure_ascii=False)), False
     try:
         p = app.launch(build, datadir, env)
         if p.returncode != 0:
             out.update(outcome="error", detail=f"launch failed: {(p.stderr or '').strip()[-300:]}")
-            return out
+            return False
         out["ran"] = True
         rec = {"target": "main", "captions": True, "fps": 10, "max_dim": 1600, "max_seconds": 900,
                "encode": True, "codec": "h264", "save_path": os.path.join(rdir, "repro.mkv"), "overwrite": True}
         _harness(["call", "recording_start", json.dumps(rec)], env, 60)
         time.sleep(LEAD_S)
-        rc, stdout, _ = _harness(["run-replay", replay_path, "--out", os.path.join(rdir, "verify")], env, 1200)
+        _, stdout, _ = _harness(["run-replay", path, "--out", os.path.join(rdir, "verify")], env, 1200)
         result = _json_prefix(stdout)
         outcome, detail = classify(replay, result)
         out.update(outcome=outcome, detail=detail, verified=outcome == "verified",
                    failed_step=(result or {}).get("failed_step"), steps=len(replay.get("steps") or []))
-        path_shown = shows_machine_path(env)
+        clean = not named and not shows_machine(env)
         time.sleep(HOLD_S)
         finish_recording(env)
         _harness(["screenshot", os.path.join(rdir, "verify-final.png"), "--target", "main"], env, 60)
+        if not clean:
+            common.log("verify: the recording may show a path of this machine, so it isn't kept")
     except subprocess.TimeoutExpired as e:
         what = f"timed out: {' '.join(map(str, e.cmd[5:7]))}"
         if "outcome" in out:  # the verdict stands without its recording or screenshot
@@ -137,14 +209,4 @@ def run(rdir, build, mark):
             _harness(["stop"], env, 90)
         except subprocess.TimeoutExpired:
             pass
-        shutil.rmtree(kept, ignore_errors=True)
-        shutil.move(datadir, kept)  # its log is evidence
-        shutil.rmtree(neutral, ignore_errors=True)
-        if path_shown:
-            common.log("verify: the recording shows a path of this machine, so it isn't kept")
-            for name in ("repro.mp4", "verify-final.png"):
-                if os.path.exists(os.path.join(rdir, name)):
-                    os.unlink(os.path.join(rdir, name))
-        out["video"] = "repro.mp4" if os.path.isfile(video) else None
-        out["screenshot"] = "verify-final.png" if os.path.isfile(os.path.join(rdir, "verify-final.png")) else None
-    return out
+    return clean

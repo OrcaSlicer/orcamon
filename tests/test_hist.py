@@ -88,6 +88,10 @@ class HistTest(TempHome):
         self.assertEqual(hist.claude_record_problems(dict(record, missing_info=["a", "b"])), [])
         (problem,) = hist.claude_record_problems(dict(record, missing_info=["a", "b", "c"]))
         self.assertIn("missing_info may hold at most 2, not 3", problem)
+        # The bot itself asks the reporter to try the nightly that has the fix.
+        self.assertIn("leave one thing", hist.claude_record_problems(dict(record, missing_info=["a", "b"], fixed_by=5))[0])
+        self.assertEqual(hist.claude_record_problems(dict(record, missing_info=["a"], fixed_by=5)), [])
+        self.assertIn("at least 1", hist.claude_record_problems(dict(record, missing_info=["a"], fixed_by=0))[0])
 
     def test_a_reproduced_bug_that_may_be_intended_is_recorded_as_such(self):
         record = {"type": "claude", "status": "reproduced", "classification": "bug", "summary": "s",
@@ -95,6 +99,11 @@ class HistTest(TempHome):
         self.assertIn("set by_design", hist.claude_record_problems(record)[0])
         for value in ("possible", "ruled"):
             self.assertEqual(hist.claude_record_problems(dict(record, by_design=value)), [])
+        with mock.patch.object(github, "by_maintainer", return_value=False):
+            self.assertIn("ruled_in must link", hist.ruling_problems(dict(record, by_design="ruled"))[0])
+            self.assertEqual(hist.ruling_problems(dict(record, by_design="possible")), [])
+        with mock.patch.object(github, "by_maintainer", return_value=True):
+            self.assertEqual(hist.ruling_problems(dict(record, by_design="ruled", ruled_in="x")), [])
         self.assertTrue(hist.claude_record_problems(dict(record, by_design="yes")))
         self.assertEqual(hist.claude_record_problems(dict(record, comment="It crashes.")), [])
 

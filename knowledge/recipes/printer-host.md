@@ -6,9 +6,11 @@ in for the printer. It shows nothing about what a real printer does with a file;
 
 1. Start it in the background. It prints its address:
 
-   ```
-   "$ORCAMON_PYTHON" <this folder>/fake_printer.py --port 0 --log $W/printer.log --save $W/uploads > $W/printer.txt &
-   sleep 1; cat $W/printer.txt
+   ```bash
+   W="$ORCAMON_RUN_DIR"
+   "$ORCAMON_PYTHON" "$CLAUDE_CONFIG_DIR/skills/orcamon/knowledge/recipes/fake_printer.py" --port 0 \
+     --log "$W/printer.log" --save "$W/uploads" > "$W/printer.txt" &
+   sleep 1; cat "$W/printer.txt"
    ```
 
    Two runs can share a machine, so take a free port (`--port 0`), not a fixed one. `--upload-delay 8` makes an
@@ -18,8 +20,8 @@ in for the printer. It shows nothing about what a real printer does with a file;
    `settings_set {"type":"printer","values":{"host_type":"moonraker","print_host":"http://127.0.0.1:<port>"}}`,
    and `printer_test_host {}` should say it works.
 3. Upload: slice, then `printer_send {}` opens the send dialog. `dialog_answer {"button":"Upload"}` or
-   `"Upload and Print"`, then `app_wait` for the job. `printer.log` has each request with its time, and
-   `$W/uploads` the file as the printer gets it, `.gcode` or `.gcode.3mf`.
+   `"Upload and Print"`, then `app_wait` for the job. In your work dir, `printer.log` has each request with its time, and
+   `uploads/` the file as the printer gets it, `.gcode` or `.gcode.3mf`.
 4. The Device tab: `view_set {"tab":"device"}` shows the stand-in's page, which counts the clicks it gets.
    For a bug in Mainsail or Fluidd inside the tab, unzip their release and serve it with `--root`. Those pages
    also need Moonraker's `/websocket`, which the script doesn't have: write that part for the case at hand.

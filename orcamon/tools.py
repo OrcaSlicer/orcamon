@@ -7,15 +7,14 @@ and the OrcaSlicer MCP skill.
 - gh, for Claude's lookups on GitHub: the one on PATH when it is new enough, else a pinned release from
   GitHub, checked against the release's checksums, in the cache.
 - A Python with Pillow and NumPy for Claude's scripts, which measure screenshots and G-code: a virtual
-  environment of the runner's Python, in the cache. Only Claude uses it; orcamon itself needs no library. It is
-  made and tried in the triage step, which has no GitHub token that can write: an earlier run could have
-  changed it.
+  environment of the runner's Python, in the cache. Only Claude uses it; orcamon itself needs no library.
 - OrcaSlicer's source at the nightly's commit, for Claude to read: the code, the system profiles and the
   tests, in the cache.
 - The orcaslicer-mcp-skills skill: the repository at ORCAMON_MCP_SKILLS_REF (main), by commit, in the cache.
 """
 
 import hashlib
+import http.client
 import os
 import re
 import shutil
@@ -24,6 +23,7 @@ import sys
 import tarfile
 import tempfile
 import zipfile
+import zlib
 
 from . import builds, cache, common, github
 
@@ -31,14 +31,16 @@ GH_VERSION = "2.108.0"
 GH_MIN = (2, 99)
 MCP_SKILLS_REPO = "OrcaSlicer/orcaslicer-mcp-skills"
 PYTHON_LIBS = {"PIL": "pillow>=11,<14", "numpy": "numpy>=2,<3"}  # by the name a script imports
+READY = "ready"
 SOURCE_FOLDERS = ("src/", "resources/profiles/", "tests/", "tools/", "scripts/", "docs/")
 VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 EXE = ".exe" if sys.platform == "win32" else ""
 
 
 def clean_env():
-    """The environment for a program this module runs (an installer, a --version probe): no tokens."""
-    return common.without(os.environ, common.CLAUDE_SECRETS + common.GITHUB_SECRETS)
+    """The environment for a program this module runs (an installer, a --version probe): no tokens, and no
+    files the runner reads after the step."""
+    return common.without(os.environ, common.CLAUDE_SECRETS + common.GITHUB_SECRETS + common.STEP_FILES)
 
 
 def version_of(cmd):
@@ -179,37 +181,34 @@ def gh():
 
 def python():
     """The Python Claude's scripts run with: one with PYTHON_LIBS, or orcamon's own when that can't be had.
-    Each runner's Python gets an environment of its own, as it leans on that Python's files."""
+    Each runner's Python gets an environment of its own, as it leans on that Python's files. The file READY,
+    written last, says it is complete. Nothing from an environment that was here already is run: an earlier run
+    could have changed it, and here only Claude's commands may run what Claude could write."""
     if os.environ.get("ORCAMON_CLAUDE_PYTHON"):
         return os.environ["ORCAMON_CLAUDE_PYTHON"]
     spec = "\n".join([sys.version, sys.base_prefix, *PYTHON_LIBS.values()])
     name = "python-" + hashlib.sha256(spec.encode()).hexdigest()[:12]
     folder = cache.path("tools", name)
     exe = os.path.join(folder, *(("Scripts", "python.exe") if EXE else ("bin", "python")))
-
-    def works():
-        try:
-            return subprocess.run([exe, "-I", "-c", "import " + ", ".join(PYTHON_LIBS)], capture_output=True, timeout=120,
-                                  env=clean_env()).returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-    if works():
+    ready = os.path.join(folder, READY)
+    if os.path.isfile(ready):
         return exe
+    env = dict(clean_env(), ORCAMON_MARK=common.current_run())  # triage ends what carries its run's mark
     try:
         with cache.lock(name):
-            if works():
+            if os.path.isfile(ready):
                 return exe
             common.rmtree(folder)
             # Wheels only: a source package would run its own build script here.
             for cmd in ([sys.executable, "-I", "-m", "venv", folder],
                         [exe, "-I", "-m", "pip", "--isolated", "--no-input", "--disable-pip-version-check", "install",
-                         "--quiet", "--only-binary", ":all:", *PYTHON_LIBS.values()]):
-                p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=clean_env())
+                         "--quiet", "--only-binary", ":all:", *PYTHON_LIBS.values()],
+                        [exe, "-I", "-c", "import " + ", ".join(PYTHON_LIBS)]):
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=env)
                 if p.returncode != 0:
                     raise OSError((p.stderr or p.stdout).strip()[-200:])
-            if works():
-                return exe
-            raise OSError("it can't import them")
+            common.write_text(ready, common.iso(common.utcnow()) + "\n")
+            return exe
     except (OSError, subprocess.TimeoutExpired) as e:
         common.log(f"no Python libraries this run: {' '.join(str(e).split())}")
         return sys.executable
@@ -218,12 +217,14 @@ def python():
 # ---- OrcaSlicer's source -------------------------------------------------------------------------
 
 def source(build):
-    """OrcaSlicer's source at the build's commit (SOURCE_FOLDERS of it), or None when it can't be had."""
+    """OrcaSlicer's source at the build's commit (SOURCE_FOLDERS of it), or None when it can't be had. It is
+    marked as used while its lock is held, so another runner's cleanup sees it in use."""
     if not re.fullmatch(r"[0-9a-f]{40}", build.commit or ""):
         return None
-    folder = cache.path("source", build.commit[:12])
+    name = build.commit[:12]
+    folder = cache.path("source", name)
     try:
-        with cache.lock(f"source-{build.commit[:12]}"):
+        with cache.lock(f"source-{name}"):
             if not os.path.isdir(folder):
                 with tempfile.TemporaryDirectory(dir=cache.root()) as tmp:
                     archive = cache.fetch(f"https://codeload.github.com/{builds.app_repo()}/tar.gz/{build.commit}",
@@ -232,10 +233,10 @@ def source(build):
                     (top,) = os.listdir(os.path.join(tmp, "x"))
                     os.makedirs(os.path.dirname(folder), exist_ok=True)
                     shutil.move(os.path.join(tmp, "x", top), folder)
-    except (OSError, ValueError, tarfile.TarError) as e:
-        common.log(f"no source this run: {' '.join(str(e).split())[:200]}")
+            cache.touch(folder)
+    except (OSError, ValueError, EOFError, zlib.error, tarfile.TarError, http.client.HTTPException) as e:
+        common.log(f"no source this run: {type(e).__name__}: {' '.join(str(e).split())[:200]}")
         return None
-    cache.touch(folder)
     return folder
 
 

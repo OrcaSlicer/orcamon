@@ -162,9 +162,13 @@ works on one runner works on all.
 ## The recording
 
 After Claude ends, `verify` runs its replay in a fresh app and records it. The recording is public, and
-OrcaSlicer's pop-ups show full paths, so that app's data folder is in a new folder under `/tmp` (on Windows,
-under `ProgramData`) instead of the run's own, whose path has the runner's folder and the account's name. If a
-pop-up shows a path in the run's folder or the account's all the same, the recording isn't kept.
+OrcaSlicer's pop-ups show full paths, which in the run's own folder have the runner's folder and the account's
+name. So the check works on copies in a new folder under `/tmp` (on Windows, under `ProgramData`): the app's
+data folder, the replay with its paths rewritten, and the files it uses. The folder is removed afterwards.
+
+The recording isn't kept when the replay still names a path in the run's folder or the account's, when a pop-up
+shows one at its end, or when OrcaSlicer can't say. A path that a script in the replay puts together itself,
+and whose pop-up is gone by then, would get past that.
 
 ## Usage and limits
 
@@ -199,11 +203,17 @@ replay that doesn't show the bug isn't posted. The `bot_` labels show the latest
 each run takes the others off. The bot never removes `bug` or `Need more information`: they are the
 maintainers' labels. The bot creates its own labels the first time it needs them.
 
-A result other than a reproduction may name the merged pull request that fixes the bug. Once GitHub confirms
+A result that needs information, can't test the bug or didn't see it may name the merged pull request that fixes the bug. Once GitHub confirms
 that the tested nightly has it, `publish` adds a line that points the reporter to the latest nightly and asks
-whether the bug still happens there.
+whether the bug still happens there. Whether that pull request is about this bug is Claude's judgement, which
+GitHub can't confirm.
 
-A comment that needs information asks for two things at most; `hist-append` refuses a record with more.
+`bot_may_be_intended` without `bug` takes a link to a comment by an owner, a member or a collaborator, as GitHub
+marks its author. What the comment says is, again, Claude's reading. When the link can't be confirmed, the bug
+counts as one that may be intended, and `bug` stays.
+
+A comment that needs information asks for two things at most, trying the nightly included; `hist-append` refuses
+a record with more.
 
 ### When "could not reproduce" counts
 
@@ -266,7 +276,11 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   uploads with a person's token (`ORCAMON_UPLOAD_TOKEN`) and posts the comment with the job's. Only
   publish gets it. It should be a fine-grained token for this repository with only Issues read and write.
 - **What the cache shares:** Claude can write to the machine's cache, so a misled run could change the build, the
-  source or the Python that later runs use. No step that holds a GitHub token runs any of them.
+  source or the Python that later runs use. Only the triage step runs any of them. It has no GitHub token that
+  can write, they don't get the runner's step files, and whatever carries the run's mark is ended with it.
+- **Files the bot posts:** Claude names its screenshots, so publish takes only a file of its own (no link) that is
+  the kind of picture or video its name says, without anything like a credential. The files kept as an artifact
+  when GitHub doesn't take them are copied to a new folder first.
 - **What remains:** a run could plant code somewhere else that `publish` runs, such as the runner's
   Python. That would let it post or label as the bot for the minute before the job's token expires, and
   as the upload token's owner until that one expires or is revoked. Neither token has the `contents`
@@ -275,8 +289,8 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   logins and keyring. Claude's commands run without Claude Code's sandbox, which keeps OrcaSlicer's
   headless screen and Chrome from starting, and a run has no one to approve a command outside it. Use
   an account without personal logins, as GitHub advises for any self-hosted runner.
-- **What posts:** links only to OrcaSlicer's GitHub, no @mentions (an `@` stays as it is only in inline code,
-  where GitHub reads no mention), none of the marks that close an
+- **What posts:** links only to OrcaSlicer's GitHub, no @mentions (an `@` stays as it is only in code, which is
+  posted as an HTML element that GitHub reads no mention in), none of the marks that close an
   issue, and nothing that looks like a credential. Haiku's reason for turning an issue away goes through
   the same checks. Public logs carry status lines only: no issue text, transcripts or tokens. The run's
   summary, public too, also shows the comment and Claude's summary of its run, both cleaned and checked

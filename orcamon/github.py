@@ -162,6 +162,21 @@ def remove_label(repo, number, name):
             raise
 
 
+def by_maintainer(repo, url):
+    """Whether url is a comment on an issue or a pull request of repo by one of its people: an owner, a member
+    or a collaborator, as GitHub marks them. False when GitHub can't say."""
+    m = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/(?:issues|pull)/(\d+)#issuecomment-(\d+)", str(url), re.I)
+    if not m:
+        return False
+    try:
+        data = get(f"repos/{repo}/issues/comments/{m.group(2)}") or {}
+    except (GitHubError, OSError) as e:
+        common.log(f"couldn't check who wrote comment {m.group(2)} ({str(e)[:120]})")
+        return False
+    return ((data.get("user") or {}).get("type") == "User" and str(data.get("issue_url")).endswith(f"/issues/{m.group(1)}")
+            and data.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR"))
+
+
 def merged_into(repo, pull, commit):
     """Whether pull request pull is merged and commit contains it; False when GitHub can't say."""
     try:

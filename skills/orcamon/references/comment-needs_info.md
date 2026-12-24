@@ -6,7 +6,7 @@
 
 To reproduce it, the bot needs:
 1. <what is easiest to give, as steps the reporter can follow, e.g. "The project file: File > Export > Export project as 3MF, then attach it here in a zip.">
-2. <a second one only if the first can't settle it. Never a third.>
+2. <a second one only if the first can't settle it. Never a third: trying the nightly counts, whether you ask it above or the bot does (`fixed_by`).>
 
 <If a related issue looks like the same bug: "This looks like the same bug as #<n>.">
 

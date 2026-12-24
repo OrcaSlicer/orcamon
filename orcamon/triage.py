@@ -32,7 +32,6 @@ AUTH_FAILURE = re.compile(r"authentication_error|authentication_failed|invalid (
                           r"|oauth token (?:has )?(?:expired|been revoked)|please run /login"
                           r"|token (?:is )?(?:expired|invalid|revoked)|not logged in", re.I)
 SCRATCH = {"stream.jsonl", "claude.stderr", "comment.md"}  # the run's working files, not evidence
-STEP_FILES = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
 
 
 def model():
@@ -59,7 +58,7 @@ def claude_env(issue, run, rdir, build):
     # Never CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: it turns Claude Code's command sandbox on whatever the
     # settings say, and OrcaSlicer's headless screen and Chrome can't start in that sandbox.
     read_token = os.environ.get("ORCAMON_READ_TOKEN")
-    env = common.without(os.environ, common.GITHUB_SECRETS + STEP_FILES + ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",))
+    env = common.without(os.environ, common.GITHUB_SECRETS + common.STEP_FILES + ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",))
     if app.display_args():
         for var in ("DISPLAY", "WAYLAND_DISPLAY"):
             env.pop(var, None)  # the app runs on a private headless screen, never on a desktop
@@ -222,7 +221,7 @@ def usage_line(start, end):
 
 def clear_step_files():
     """Empty the step's command files, so nothing Claude wrote there reaches later steps."""
-    for var in STEP_FILES:
+    for var in common.STEP_FILES:
         p = os.environ.get(var)
         if p and os.path.isfile(p):
             open(p, "wb").close()

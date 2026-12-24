@@ -1,6 +1,7 @@
 """The machine's cache, shared by every runner on it: locks, downloads, builds, and a run's setup."""
 
 import hashlib
+import http.client
 import http.server
 import io
 import json
@@ -123,6 +124,20 @@ class CleanupTest(TempHome):
         cache.touch(new)
         self.assertEqual(cache.cleanup("builds", 7, keep={"v2.3.1"}), ["20261201-0000-aaaaaaa"])
         self.assertEqual(builds.available(), ["20261220-0000-bbbbbbb", "v2.3.1"])
+
+    def test_a_folder_another_runner_just_took_up_stays(self):
+        folder = cache.path("source", "abc")
+        os.makedirs(folder)
+        old = time.time() - 9 * 86400
+        os.utime(folder, (old, old))
+        lock = cache.lock
+
+        def taken_meanwhile(name, timeout=1800):  # the other runner had the lock, and touched the folder
+            cache.touch(folder)
+            return lock(name, timeout)
+        with mock.patch.object(cache, "lock", side_effect=taken_meanwhile):
+            self.assertEqual(cache.cleanup("source", 7), [])
+        self.assertTrue(os.path.isdir(folder))
 
     def test_builds_cleanup_keeps_the_newest_nightly(self):
         folder = make_build(self.cache, "20261201-0000-aaaaaaa")
@@ -291,6 +306,17 @@ class ToolsTest(TempHome):
         build = builds.Build(make_build(self.cache))
         with mock.patch.object(cache, "fetch", side_effect=OSError("no network")):
             self.assertIsNone(tools.source(build))
+        with mock.patch.object(cache, "fetch", side_effect=http.client.IncompleteRead(b"x")):
+            self.assertIsNone(tools.source(build))
+
+        def cut_short(url, dest, **kw):
+            whole = self.archive(dest, [f"src/{i}.cpp" for i in range(200)])
+            with open(whole, "r+b") as f:
+                f.truncate(os.path.getsize(whole) // 2)
+            return whole
+        with mock.patch.object(cache, "fetch", side_effect=cut_short):
+            self.assertIsNone(tools.source(build))
+        self.assertEqual(os.listdir(cache.path("source")) if os.path.isdir(cache.path("source")) else [], [])
         build.commit = None  # a release
         self.assertIsNone(tools.source(build))
 
@@ -298,10 +324,35 @@ class ToolsTest(TempHome):
         failed = subprocess.CompletedProcess([], 1, "", "no network")
         with mock.patch.object(tools.subprocess, "run", return_value=failed) as run:
             self.assertEqual(tools.python(), sys.executable)
-        self.assertNotIn("GH_TOKEN", run.call_args.kwargs["env"])
-        works = subprocess.CompletedProcess([], 0)
-        with mock.patch.object(tools.subprocess, "run", return_value=works):
-            self.assertTrue(tools.python().startswith(self.cache))
+
+    def test_the_python_libraries_are_installed_once_and_complete(self):
+        os.environ.update(GH_TOKEN="x", GITHUB_ENV="/runner/env", GITHUB_OUTPUT="/runner/out", ORCAMON_RUN_ID="7")
+        started, go, ran, found = threading.Event(), threading.Event(), [], []
+
+        def run(cmd, **kw):
+            ran.append((cmd, kw["env"]))
+            started.set()
+            go.wait(10)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(tools.subprocess, "run", side_effect=run):
+            first = threading.Thread(target=lambda: found.append(tools.python()))
+            second = threading.Thread(target=lambda: found.append(tools.python()))
+            first.start()
+            started.wait(10)
+            second.start()
+            time.sleep(0.2)
+            self.assertEqual(found, [])  # the second runner waits for what the first is still installing
+            go.set()
+            first.join(10)
+            second.join(10)
+            self.assertEqual(len(ran), 3)  # venv, pip and the check, once
+            self.assertEqual(found[0], found[1])
+            self.assertTrue(found[0].startswith(self.cache))
+            tools.python()
+            self.assertEqual(len(ran), 3)  # nothing that is here already is run
+        for _, env in ran:
+            self.assertFalse({"GH_TOKEN", "GITHUB_ENV", "GITHUB_OUTPUT"} & set(env))
+            self.assertEqual(env["ORCAMON_MARK"], "7")
 
 
 class FakePrinterTest(TempHome):

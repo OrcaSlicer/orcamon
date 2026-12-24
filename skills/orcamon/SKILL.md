@@ -224,15 +224,16 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
   it (the build's commit ends its name, in your `run_start` record):
   `gh api repos/OrcaSlicer/OrcaSlicer/pulls/<n> --jq '.merged, .merge_commit_sha'`, then
   `gh api repos/OrcaSlicer/OrcaSlicer/compare/<merge commit>...<build's commit> --jq .status`, which
-  says `ahead` or `identical` when it does. Then put its number in your record's `fixed_by`, whatever the
-  status: the bot ends the comment with "This should be fixed in the latest nightly build by #<n>. Please try
+  says `ahead` or `identical` when it does. Then put its number in your record's `fixed_by`, whichever
+  of the three statuses for a bug that didn't show it is: the bot ends the comment with "This should be fixed in the latest nightly build by #<n>. Please try
   it and tell us if it still happens", with the link, so don't write that yourself. `hist-append` asks
   GitHub too, and refuses a fix it can't confirm.
-  When you only suspect that the nightly has the fix (you couldn't check that the pull request is about this
-  bug, or the change that did it), leave `fixed_by` out, say in the comment that it may be fixed and why you
-  think so, and ask the reporter to try the
-  [latest nightly build](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/nightly-builds). If whether it
-  still happens there is the only open question, that is the only thing to ask.
+  When you only suspect that the nightly has the fix (you couldn't tell whether the pull request is about this
+  bug, or which change did it), leave `fixed_by` out, and point the reporter to the
+  [latest nightly build](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/nightly-builds) in the comment,
+  with why you think so. The status follows from the rest: `not_reproduced` when all its conditions in step 7
+  hold, and otherwise `needs_info`, asking whether it still happens on the nightly. If nothing else is open,
+  that is the only thing to ask.
 - A crash is reproduced when the app dies doing the steps: note the step, check `orcamon-app call app_log`.
 
 ## 6. Capture (only when reproduced)
@@ -260,8 +261,8 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
 The bot then runs the replay once more in a fresh app and records it. That check is the bot's, not
 yours: don't read orcamon's code or rerun its check. If an earlier run's check disagreed with you,
 check your new replay with `run-replay` as above and say what you found. It posts the replay and the
-recording only if the replay fails exactly at that last step; a reproduced issue is labelled `bug` and
-`bot_verified` either way. The pictures your comment shows are attached to it. With a posted replay,
+recording only if the replay fails exactly at that last step; a reproduced issue gets its labels
+(`references/outcomes.md`) either way. The pictures your comment shows are attached to it. With a posted replay,
 the models, projects and presets it loads from the issue's folder go along in a zip, so a stand-in
 model you made is fine (up to 20 MB in all; the reporter's own files are the first left out, since
 they are on the issue already). Keep the files you make in your work dir, never in `inputs/`, which
@@ -275,9 +276,10 @@ of your work dir.
 - `reproduced`: the behaviour the report describes happened. Also when you suspect it is intended or
   is the settings doing what they say: say in the comment that it may be by design, and why, set
   `"by_design":"possible"` in your record, and let the maintainers judge. When a maintainer has said already
-  that it is by design (someone the thread marks as member, owner or collaborator, or `knowledge/`), set
-  `"by_design":"ruled"`, open the comment with that and who said so, and leave out that a maintainer can
-  judge: they have. Never write "could not reproduce" over a body that says it happened.
+  that it is by design (someone the thread marks as member, owner or collaborator), set
+  `"by_design":"ruled"` and `ruled_in` to the link to their comment (`issue.md` gives each comment's id),
+  open the comment with that and who said so, and leave out that a maintainer can judge: they have. A line in
+  `knowledge/` names the issue it comes from: link the maintainer's comment there, or use `possible`. Never write "could not reproduce" over a body that says it happened.
 - `not_reproduced`: you believe you had all it takes and it still didn't happen, so it is most likely
   fixed already or works as intended. The issue closes 3 days later, so **all** of these must hold:
   - you tested with the reporter's own file, or with exact steps that need none;
@@ -292,7 +294,8 @@ of your work dir.
   only a stand-in, the report doesn't say which OS, or the bug comes and goes (ask for what would catch
   it: a log, a crash report, how often and after what). The issue closes 7 days later if nobody replies,
   so **ask for at most two things**, those that would settle the most, and list them in `missing_info`. Put
-  the one that is easiest for the reporter first. Never make up a question to fit this status.
+  the one that is easiest for the reporter first. Trying the nightly is one of the two, also when the bot asks
+  it (`fixed_by`): then `missing_info` holds one thing, or only whether it still happens there. Never make up a question to fit this status.
 - `cannot_test_here`: only an OS or hardware this machine doesn't have can show it (step 4), and the
   reporter has nothing to add. Also when it didn't happen here and the report is from another OS, or the
   bug comes and goes and the report already has everything that would help catch it.
@@ -320,7 +323,8 @@ which nobody saw: write as if it didn't exist.
 - **Say when the issue is closed or resolved** (`issue.md` gives its state, and the thread may say a
   fix was merged): open with that, then what you found.
 - **Attachments the bot couldn't download:** your run's `fetch` record lists them in `not_downloaded`.
-  Name each one in the comment and ask for it again; don't write that nothing was attached. A
+  Name them in the comment and ask for them again, all as one request, the first of the two you may make;
+  don't write that nothing was attached. A
   `…PackedDebugInfo…` zip carries the open project's 3MF, so a missing one means the project is missing.
 - Name printers, filaments, presets and settings exactly as the report does; don't expand or correct
   them. Put a preset's name in backticks, such as `CR-ABS @K2-all`: outside them the bot has to break up its
@@ -349,8 +353,9 @@ EOF
 
 - `needs_info` also takes `"missing_info":["…"]`, two at most. `not_reproduced` also takes
   `"tested_with":"reporter_files"` (or `exact_steps`, `stand_in`), `"reporter_oses":["Windows"]` and
-  `"intermittent":false`. `reproduced` takes `"by_design"` when the behaviour may be intended, and every other
-  status `"fixed_by":<its number>` with a merged fix.
+  `"intermittent":false`. `reproduced` takes `"by_design"` when the behaviour may be intended, with `"ruled_in"`
+  for `ruled`. `cannot_test_here`, `needs_info` and `not_reproduced` take `"fixed_by":<its number>` with a merged
+  fix.
 - `comment_file` puts the comment's text into the record; an `out_of_scope` record needs none. Its
   `scope_reason` is posted, and may have 300 characters.
 - `lessons`: what a future run on any issue should know: an MCP call form that worked or failed, a

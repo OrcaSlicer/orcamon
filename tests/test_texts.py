@@ -1,4 +1,5 @@
 import os
+import re
 import unittest
 from unittest import mock
 
@@ -17,7 +18,7 @@ class ChecksTest(unittest.TestCase):
         self.assertIn("this and (link removed)", out)
         self.assertIn("[the PR](https://github.com/OrcaSlicer/OrcaSlicer/pull/1)", out)
         self.assertIn("a@b.c", out)
-        self.assertIn("`@decorator`", out)
+        self.assertIn("<code>@decorator</code>", out)
         self.assertEqual(texts.clean_text("see https://evil.example/x."), "see (link removed).")
 
     def test_no_form_of_an_outside_link_stays(self):
@@ -34,17 +35,34 @@ class ChecksTest(unittest.TestCase):
             self.assertEqual(texts.clean_text(before + "@reporter"), before + "@\u200breporter")
 
     def test_a_presets_name_in_code_can_be_copied(self):
-        for text in ("Select `CR-ABS @K2-all`, then slice.", "| `0.20mm Standard @BBL A1M` | 260 |",
-                     "- ``a ` @b`` and `Generic PLA @System`\n- **`x @y`**"):
-            self.assertEqual(texts.clean_text(text), text)
-        self.assertEqual(texts.clean_text("CR-ABS @K2-all"), "CR-ABS @\u200bK2-all")
-        self.assertEqual(texts.clean_text("`CR-ABS @K2-all` by @reporter"), "`CR-ABS @K2-all` by @\u200breporter")
+        self.assertEqual(texts.clean_text("Select `CR-ABS @K2-all` by @reporter"),
+                         "Select <code>CR&#45;ABS @K2&#45;all</code> by @\u200breporter")
+        for text in ("- **`Generic PLA @System`** if a < b", "`` a ` @System ``", "```\nx: PLA @System\n\ny\n```",
+                     "<details><summary>a</summary>\n\n`PLA @System`\n\n</details>"):
+            out = texts.clean_text(text)
+            self.assertIn("@System", out)
+            self.assertEqual(texts.clean_text(out), out)
+        self.assertEqual(texts.clean_text("`no mention` and a_b"), "`no mention` and a_b")
 
-    def test_what_only_looks_like_code_hides_no_mention(self):
-        for text in ("`a` b ` @reporter", "`` @reporter `", "a `\n`@reporter`", "- `a\n- @reporter`", "\\`@reporter\\`",
-                     '<a title="`">@reporter<a title="`">', "<div>\n`@reporter`\n</div>", "| `a | @reporter` |",
-                     "```\n@reporter\n```"):
-            self.assertIn("@\u200breporter", texts.clean_text(text), text)
+    def test_nothing_that_only_looks_like_code_hides_a_mention(self):
+        """Each of these showed a mention on GitHub with the @ left as it is, or could be made to."""
+        safe = re.compile(r"(?<!\\)<(code|pre)>[^<>`]*</\1>")
+        for text in ("See [x](https://example.org/a`) @reporter `.", "`a` b ` @reporter", "`` @reporter `",
+                     "a `\n`@reporter`", "- `a\n- @reporter`", "\\`@reporter\\`", '<a title="`">@reporter<a title="`">',
+                     "<div>\n`@reporter`\n</div>", "| `a | @reporter` |", " ```\n\n```\n@reporter\n\n```",
+                     "\\<code>@reporter</code>", "<![CDATA[<code>@reporter</code>]]>", "<?<code>@reporter</code>?>",
+                     "<!X <code>@reporter</code>>", "<!-- <code> -->@reporter</code>", "<code>\n\n@reporter</code>",
+                     "&#64;reporter", "&#x40;reporter", "&commat;reporter", "<code>x</code>@reporter"):
+            left = safe.sub("", texts.clean_text(text))
+            self.assertNotRegex(left, r"(?<![A-Za-z0-9])@[A-Za-z0-9]", text)
+            self.assertNotRegex(left, r"&(#64|#x40|commat)", text)
+
+    def test_an_outside_link_written_with_entities_is_taken_out(self):
+        for text in ("[x](https:&#47;&#47;evil.example)", "https&colon;//evil.example", "www&period;evil.example/x"):
+            self.assertNotIn("evil", texts.clean_text(text), text)
+
+    def test_a_credential_written_with_entities_is_found(self):
+        self.assertIn("credential", texts.leaks("`ghp&#95;" + "a" * 36 + "`"))
 
     def test_the_closing_marks_are_the_bots_alone(self):
         self.assertEqual(texts.clean_text(f"a{labels.CLOSE_MARK}b<!--orcamon:needs_info-->c<!-- replay -->"),
@@ -85,7 +103,10 @@ class OutOfScopeTest(unittest.TestCase):
     def test_the_reason_is_one_clean_line(self):
         self.assertEqual(self.reason("A request\n\n# from @someone, see https://evil.example/x"),
                          "A request # from @\u200bsomeone, see (link removed).")
-        self.assertLessEqual(len(self.reason("word " * 200)), texts.MAX_REASON + 1)
+        # Never cut in the middle of a sentence.
+        first = "This looks like a request: " + "a" * 200 + "."
+        self.assertEqual(self.reason(first + " It also asks for " + "b" * 200 + "."), first)
+        self.assertEqual(self.reason("word " * 200), self.DEFAULT)
 
     def test_without_a_reason_it_can_post_it_still_answers(self):
         for given in ("", None, "found ghp_" + "x" * 36):

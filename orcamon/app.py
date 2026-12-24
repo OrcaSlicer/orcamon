@@ -64,7 +64,7 @@ def display_args():
 
 
 def app_env(session):
-    env = common.without(os.environ, common.CLAUDE_SECRETS + common.GITHUB_SECRETS)
+    env = common.without(os.environ, common.CLAUDE_SECRETS + common.GITHUB_SECRETS + common.STEP_FILES)
     env["ORCA_MCP_SESSION"] = session
     if display_args():
         for var in ("DISPLAY", "WAYLAND_DISPLAY"):

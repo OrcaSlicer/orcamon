@@ -130,6 +130,18 @@ class GateTest(TempHome):
         self.assertEqual(gate.parse_answer(json.dumps({"structured_output": {"run": False, "reason": reason}})),
                          (False, "A question. ::error::planted See (link removed), @\u200bsomeone"))
 
+    def test_a_reason_that_cant_be_shown_is_logged_nowhere(self):
+        secret = "ghp_" + "a" * 36
+        answer = json.dumps({"structured_output": {"run": False, "reason": f"It has {secret}."}})
+        self.assertEqual(gate.parse_answer(answer), (False, ""))
+        with mock.patch.object(gate, "ask_haiku", return_value=(False, "")), \
+                mock.patch.object(github, "get", return_value=self.ISSUE):
+            new = gate.decide("issues", {"action": "opened", "issue": self.ISSUE}, "o/r")
+            page = gate.decide("workflow_dispatch", {"inputs": {"issue": "7", "gate": "true"}}, "o/r")
+        self.assertIn("This doesn't look like a bug in the OrcaSlicer app.", new["post"])
+        self.assertIn(gate.NO_REASON, new["reason"])
+        self.assertIn(gate.NO_REASON, page["reason"])
+
     def test_haiku_failing_lets_the_issue_run(self):
         with mock.patch("orcamon.tools.claude", return_value="/nonexistent/claude"):
             run, reason = gate.ask_haiku(self.ISSUE)

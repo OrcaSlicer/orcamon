@@ -135,11 +135,12 @@ def main(argv=None):
 
     claude, gh = tools.claude(), tools.gh()
     build = builds.nightly()
+    source = tools.source(build)  # before the cleanup, which spares what was just used
     builds.cleanup()
     write_claude_config(tools.mcp_skill(), idir)
     write_wrappers(common.bin_dir())
     outputs(skip="false", requests=",".join(r["id"] for r in requests), build=build.name,
-            claude=claude, gh=gh, source=tools.source(build) or "")
+            claude=claude, gh=gh, source=source or "")
     common.log(f"#{number}: {len(requests)} request(s) ({', '.join(r['kind'] for r in requests)}); "
                f"build {build.name}; {common.this_os()} {common.this_arch()}")
     return 0
