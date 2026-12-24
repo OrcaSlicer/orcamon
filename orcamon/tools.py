@@ -199,6 +199,8 @@ def python():
             if os.path.isfile(ready):
                 return exe
             common.rmtree(folder)
+            if os.path.lexists(folder):
+                raise OSError("what an earlier installation left can't be removed")
             # Wheels only: a source package would run its own build script here.
             for cmd in ([sys.executable, "-I", "-m", "venv", folder],
                         [exe, "-I", "-m", "pip", "--isolated", "--no-input", "--disable-pip-version-check", "install",

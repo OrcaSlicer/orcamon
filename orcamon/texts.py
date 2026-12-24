@@ -18,19 +18,11 @@ MAX_REASON = 300
 
 # ---- checks --------------------------------------------------------------------------------------
 
-def _unescape(text):
-    """html.unescape, which refuses a number of thousands of digits, for numbers of any length."""
-    def short(m):
-        digits = (m[2] or m[3]).lstrip("0") or "0"
-        return f"&#{m[1] or ''}{digits};" if len(digits) < 8 else "\ufffd"
-    return html.unescape(re.sub(r"&#(?:([xX])([0-9a-fA-F]{8,})|([0-9]{8,}));?", short, text))
-
-
 def _spelled_out(text):
     """text with the HTML entities for letters, digits and @ : / . replaced by the characters: GitHub reads a
     mention or a link in them all the same."""
     def char(m):
-        c = _unescape(m.group(0).rstrip(";") + ";")
+        c = html.unescape(m.group(0).rstrip(";") + ";")
         return c if c in "@:/." or (c.isascii() and c.isalnum()) else m.group(0)
     return re.sub(r"&(?:#\d+|#[xX][0-9a-fA-F]+|commat|colon|sol|period);?", char, text)
 
@@ -42,7 +34,7 @@ FENCE = re.compile(r"^(`{3,}|~{3,})[^`\n]*\n(.*?)\n\1[`~]*[ \t]*$", re.M | re.S)
 # stays one element, and GitHub reads no mention in it.
 ELEMENT = re.compile(r"((?<!\\)<code>(?:[ @&#;:/.0-9A-Za-z]|[^\x00-\x7f])*</code>"
                      r"|^<pre>(?:[ \n@&#;:/.0-9A-Za-z]|[^\x00-\x7f])*</pre>$)", re.M)
-PLAIN_HTML = re.compile(r"</?(?:details|summary|code|pre|sub|sup|kbd|br)\s*/?>|<!-- replay -->")
+PLAIN_HTML = re.compile(r"</?(?:details|summary|code|pre|sub|sup|kbd|br)\s*/?>")
 
 
 def without_mentions(text):
@@ -63,11 +55,10 @@ def without_mentions(text):
     return "".join(part if i % 2 else MENTION.sub("@\u200b", part) for i, part in enumerate(parts))
 
 
-def clean_text(text, limit=None):
-    """No @mentions (nobody gets pinged by the bot), links only to OrcaSlicer's GitHub, and none of the
-    bot's own hidden marks, which decide whether an issue closes. What is taken out can leave its neighbours
-    as a new link or mark, so this repeats until nothing changes; the mentions come last. limit: the most
-    characters to return. A text that would get longer loses its end, and its code isn't kept copyable."""
+def clean_text(text):
+    """No @mentions (nobody gets pinged by the bot), links only to OrcaSlicer's GitHub, and no hidden comments:
+    the bot's own decide whether an issue closes. What is taken out can leave its neighbours as a new link or
+    comment, so this repeats until nothing changes; the mentions come last."""
     def md_link(m):
         return m.group(0) if ALLOWED_LINK.match(m.group(2)) else m.group(1)
 
@@ -78,15 +69,14 @@ def clean_text(text, limit=None):
     while text != before:
         before = text
         text = re.sub(r"\[([^\]\n]*)\]\((https?://[^)\s]+)\)", md_link, _spelled_out(text))
-        text = re.sub(r"<!--\s*orcamon:.*?-->", " ", ADDRESS.sub(bare, text), flags=re.S)
-    out = without_mentions(text)
-    return out if limit is None or len(out) <= limit else MENTION.sub("@\u200b", text)[:limit]
+        text = re.sub(r"<!--.*?-->", " ", ADDRESS.sub(bare, text), flags=re.S).replace("<!--", "&lt;!--")
+    return without_mentions(text)
 
 
 def leaks(text):
     """Why text must not be posted: it holds something that looks like a credential, as it is or written with
     HTML entities."""
-    text += "\n" + _unescape(text)
+    text += "\n" + html.unescape(text)
     m = common.SECRET_RE.search(text)
     if m:
         return f"it contains something that looks like a credential ({m.group(0)[:10]}…)"

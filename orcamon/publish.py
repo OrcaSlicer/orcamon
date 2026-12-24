@@ -20,7 +20,6 @@ With ORCAMON_DRY_RUN the comment and its files go to <home>/out/ instead, and no
 summary shows the comment, and a preview page shows it with its files.
 """
 
-import itertools
 import json
 import os
 import re
@@ -29,7 +28,7 @@ import tempfile
 import time
 import zipfile
 
-from . import builds, common, conversation, gate, github, guard, hist, labels, prepare, report, sanitize, texts
+from . import builds, common, conversation, gate, github, hist, labels, prepare, report, sanitize, texts
 from .texts import clean_text, leaks
 
 STATUSES = ("out_of_scope", "cannot_test_here", "needs_info", "reproduced", "not_reproduced", "error")
@@ -38,7 +37,6 @@ MAGIC = {".png": (0, b"\x89PNG\r\n"), ".jpg": (0, b"\xff\xd8\xff"), ".jpeg": (0,
          ".webp": (8, b"WEBP"), ".webm": (0, b"\x1aE\xdf\xa3"), ".mp4": (4, b"ftyp"), ".mov": (4, b"ftyp")}
 MAX_MEDIA = 50 << 20  # well over what a recording of a replay takes
 OWN_MEDIA = ("repro.mp4", "verify-final.png")  # the replay check's, which only its verdict may post
-MAX_REFS = 30  # pictures in one comment: each grows into an address
 # How a reference to a file starts, "![label](./" or "[label](./", with a label that ends within its paragraph.
 REFERENCE = r"(!?\[((?:[^\]\n]|\n(?!\s*\n))*)\])\(\./"
 MAX_BODY = 60_000
@@ -95,12 +93,12 @@ def place_media(parts, edir, run):
     evidence/, and those files in order. A reference to a file that can't be posted would show as a broken image, so
     a space goes in its place, which can't join the text around it. No other reference is left, so with_media
     changes only these."""
-    kept, seen = [], itertools.count(1)
+    kept = []
 
     def place(m):
         name = m.group(3)
         path = os.path.join(edir, f"{run}-{name}")
-        if ("/" in name or "\\" in name or name.lower() in OWN_MEDIA or next(seen) > MAX_REFS
+        if ("/" in name or "\\" in name or name.lower() in OWN_MEDIA
                 or not (path in kept or is_media(path))):
             return " "
         if path not in kept:
@@ -181,49 +179,31 @@ def design(record, repo):
     return "ruled" if record["by_design"] == "ruled" and github.by_maintainer(repo, record.get("ruled_in")) else "possible"
 
 
-def portable_replay(path, idir, edir, run):
-    """(replay.json for others, the files it uses by the name it has for each), or (None, {}) when there is no replay
-    to post. Every path into the issue's folder, whatever variables it is written with, becomes
-    ${replay_dir}/<name>: a reader puts all the files next to the replay."""
+def published_replay(path, idir, run):
+    """(replay.json for others, the files it names by their name in it), or (None, {}) when there is none to post.
+    Paths into the issue folder become ${replay_dir}/<file>, as a reader puts the files next to the replay."""
     replay = common.read_json(path)
-    if not isinstance(replay, dict):
+    if replay is None:
         return None, {}
-    root, rdir = os.path.realpath(idir), os.path.join(os.path.realpath(idir), ".work", str(run))
-    variables = replay["vars"] if isinstance(replay.get("vars"), dict) else {}
-    variables = guard.expand(variables, rdir, {})
-    names, files = {}, {}
-
-    def inside(real):
-        return os.path.normcase(real).startswith(os.path.normcase(root) + os.sep)
+    root, files = os.path.realpath(idir), {}
+    rdir = os.path.join(root, ".work", str(run))
 
     def fix(v):
         if isinstance(v, list):
             return [fix(x) for x in v]
         if isinstance(v, dict):
             return {k: fix(x) for k, x in v.items()}
-        full = guard.expand(v, rdir, variables)
-        if not isinstance(v, str) or not os.path.isabs(full) or "\0" in full:
+        full = v.replace("${replay_dir}", rdir) if isinstance(v, str) else ""
+        if not os.path.isabs(full) or not os.path.normcase(os.path.realpath(full)).startswith(os.path.normcase(root) + os.sep):
             return v
-        real = os.path.realpath(full)
-        if real == root or (inside(real) and os.path.isdir(real)):
-            return "${replay_dir}"
-        if not inside(real):
-            return v
-        key = os.path.normcase(real)
-        if key not in names:  # two files of one name can't both lie next to the replay
-            base, taken = os.path.basename(real), {n.casefold() for n in names.values()}
-            names[key] = next(n for n in itertools.chain([base], (f"{i}-{base}" for i in itertools.count(2)))
-                              if n.casefold() not in taken)
-        if os.path.dirname(real) == rdir and not os.path.isfile(real):  # triage has moved it (keep_evidence)
-            real = os.path.realpath(os.path.join(edir, f"{run}-{os.path.basename(real)}"))
-        if inside(real) and os.path.isfile(real):
-            files[names[key]] = real
-        return "${replay_dir}/" + names[key]
-    replay = fix(replay)
-    text = json.dumps(replay, indent=2, ensure_ascii=False)
-    filled = json.dumps(guard.expand(replay, None, fix(variables)), ensure_ascii=False)
-    if common.names_machine(text) or common.names_machine(filled):
-        # In a script, say: it would tell where the bot runs, and run nowhere else.
+        name = os.path.basename(full)
+        # Triage has moved what lay at the top of the run's folder.
+        for file in (os.path.realpath(full), os.path.join(root, "evidence", f"{run}-{name}")):
+            if os.path.isfile(file):
+                files.setdefault(name, file)
+        return "${replay_dir}/" + name
+    text = json.dumps(fix(replay), indent=2, ensure_ascii=False)
+    if common.names_machine(text):  # in a script, say: it would tell where the bot runs, and run nowhere else
         common.log("the replay names a path of this machine, so it isn't posted")
         return None, {}
     # Nothing in it may read as one of the bot's marks or as a picture's place in the comment. Both can only be in
@@ -234,25 +214,27 @@ def portable_replay(path, idir, edir, run):
 def file_leaks(path):
     """Why a file can't be posted because it holds something like a credential or a path of this machine, or None.
     A 3MF is a zip, so its entries are read one by one."""
-    def why(text):
+    def why(content):
+        text = content.decode("utf-8", "replace")
         return leaks(text) or ("it names a path of this machine" if common.names_machine(text) else None)
     try:
         if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as zf:
-                texts = (zf.read(i).decode("latin-1") for i in zf.infolist() if i.file_size <= MAX_INPUTS)
-                return next((r for r in map(why, texts) if r), None)
+                if any(i.file_size > MAX_INPUTS for i in zf.infolist()):
+                    return "it is too large to check"
+                return next((r for r in (why(zf.read(i)) for i in zf.infolist()) if r), None)
         with open(path, "rb") as f:
-            return why(f.read(MAX_INPUTS + 1).decode("latin-1"))
+            return why(f.read(MAX_INPUTS + 1))
     except (OSError, zipfile.BadZipFile, RuntimeError) as e:
         return f"it can't be read ({e.__class__.__name__})"
 
 
 def pack_inputs(files, idir, dest):
-    """Zip the models, projects and presets a posted replay loads (portable_replay's files), so a reader can run
-    it: (the zip or None, whether the issue's own files were left out). The issue's own files are already on the
-    issue, so they are the first to go when the zip would be too large. Never a reporter's original (it may run
-    a script), anything in the app's folders, or a file that names a post-processing script, a path of this machine
-    or something like a credential."""
+    """Zip the models, projects and presets a posted replay loads (files, by name), so a reader can run it: (the zip or
+    None, whether the issue's own files were left out). The issue's own files are already on the issue,
+    so they are the first to go when the zip would be too large. Never a reporter's original (it may run
+    a script), anything in the app's folders, or a file that names a post-processing script or holds
+    something like a credential."""
     root = os.path.realpath(idir)
     own = os.path.join(root, "inputs") + os.sep
     usable = {}
@@ -301,8 +283,7 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
     # The replay and its recording are posted only when the check confirms them: one that doesn't show
     # the bug would mislead whoever runs or watches it.
     confirmed = status == "reproduced" and bool((verify or {}).get("verified"))
-    replay, used = (portable_replay(os.path.join(edir, f"{run}-replay.json"), idir, edir, run) if confirmed
-                    else (None, {}))
+    replay, used = published_replay(os.path.join(edir, f"{run}-replay.json"), idir, run) if confirmed else (None, {})
     block, inputs = "", None
     if replay and len(replay) < 30_000:
         inputs, left_out = pack_inputs(used, idir, os.path.join(edir, f"{run}-replay-inputs.zip"))
@@ -313,9 +294,9 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
     # Claude's text is cleaned in the two parts the replay goes between. Nothing is taken out of cleaned text without
     # a space in its place, as what is around it could join into a mention, a link or a mark.
     before, _, after = record["comment"].strip().partition(REPLAY_MARK)
-    room = MAX_BODY - len(block) - 3000 - 100 * MAX_REFS  # for the endings, and the pictures' addresses
-    before = clean_text(before.rstrip(), room)
-    after = clean_text(after.replace(REPLAY_MARK, " ").strip(), room - len(before))
+    room = MAX_BODY - len(block) - 5000  # for the endings, and the pictures' addresses
+    before = clean_text(before.rstrip())[:room]
+    after = clean_text(after.replace(REPLAY_MARK, " ").strip())[:room - len(before)]
     (before, after), attachments = place_media((before, after), edir, run)
     if ruling:
         title, _, rest = before.partition("\n") if before.startswith("#") else ("", "", before)
@@ -337,7 +318,7 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
                  f"`{os.path.basename(inputs)}` (GitHub asks you to sign in).")
     if video:  # the text doesn't show it, so it goes after the last line
         body += RECORDING_END
-    attachments += [f for f in (video, inputs) if f]
+    attachments += [f for f in (video, inputs) if f]  # with_media looks for the recording after the pictures
     return body, attachments
 
 
@@ -409,7 +390,7 @@ def with_media(body, media, urls, where=None):
     """The comment with each file's address in place of its ./name, and the files its text doesn't show
     after the last line. In place of what has no address goes a space, which can't join the text around it into
     something else, and at the end a line that says so, and where to find it."""
-    if not any(url for path, url in urls.items() if path.endswith(f"-{OWN_MEDIA[0]}")):
+    if media and media[-1] not in urls:  # a body that ends for a recording has it as its last file (compose)
         body = body.removesuffix(RECORDING_END)
     for path in media:
         name, url = os.path.basename(path), urls.get(path)

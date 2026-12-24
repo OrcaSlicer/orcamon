@@ -163,12 +163,11 @@ works on one runner works on all.
 
 After Claude ends, `verify` runs its replay in a fresh app and records it. The recording is public, and
 OrcaSlicer's pop-ups show full paths, which in the run's own folder have the runner's folder and the account's
-name. So the check works on copies in a new folder under `/tmp` (on Windows, under `ProgramData`): the app's
-data folder, the replay with its paths rewritten, and the files it uses. The folder is removed afterwards.
+name. So the app's data folder, where replays export to, is a new folder under `/tmp` (on Windows, under
+`ProgramData`), removed afterwards.
 
-The recording isn't posted when the replay, with its variables filled in, or a replay that it runs still names a
-path in the run's folder or the account's, when a pop-up shows one at its end, or when OrcaSlicer can't say. A path that a script in the replay puts together itself,
-and whose pop-up is gone by then, would get past that.
+The recording isn't posted when a step other than one that loads a file names a path of the machine, as it may
+write there, when a pop-up shows such a path at the end, or when OrcaSlicer can't say.
 
 ## Usage and limits
 
@@ -296,8 +295,8 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   an account without personal logins, as GitHub advises for any self-hosted runner.
 - **What posts:** links only to OrcaSlicer's GitHub, no @mentions (an `@` stays as it is only in code, which is
   posted as an HTML element that GitHub reads no mention in; not in an indented code block, nor in a comment with
-  any but the simplest HTML), none of the marks that close an
-  issue, and nothing that looks like a credential. Haiku's reason for turning an issue away goes through
+  any but the simplest HTML), no hidden comments, as the bot's own mark
+  the results that close an issue, and nothing that looks like a credential. Haiku's reason for turning an issue away goes through
   the same checks. Public logs carry status lines only: no issue text, transcripts or tokens. The run's
   summary, public too, also shows the comment and Claude's summary of its run, both cleaned and checked
   as a posted comment is. A posted replay's models, projects and presets go in a zip among the run's

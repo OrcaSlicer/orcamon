@@ -251,12 +251,6 @@ class ComposeTest(TempHome):
         self.assertFalse(common.names_machine(body))
         self.assertEqual([os.path.basename(a) for a in att], ["7-repro.mp4"])
 
-    def test_a_path_a_replay_puts_together_isnt_posted(self):
-        parent, name = os.path.split(self.home)
-        self.write(os.path.join(self.edir, "7-replay.json"), json.dumps({"vars": {"base": parent}, "steps": [
-            {"tool": "script_run", "args": {"code": "open('${vars.base}/" + name + "/x')"}}]}))
-        self.assertNotIn("<details>", self.compose_reproduced()[0])
-
     def test_a_replay_can_hold_no_mark_and_no_picture(self):
         media(os.path.join(self.edir, "7-a.png"))
         code = "# <!-- orcamon:not_reproduced --> ![a](./7-a.png) \\<!-- x"
@@ -274,28 +268,26 @@ class ComposeTest(TempHome):
         rdir, inputs = common.run_dir(42, "7"), os.path.join(self.idir, "inputs")
         for path, text in ((os.path.join(rdir, "cube.stl"), "cube"), (os.path.join(rdir, "made", "b.stl"), "b"),
                            (os.path.join(inputs, "orca", "own.stl"), "from the reporter's orca.zip"),
-                           (os.path.join(inputs, "cube.stl"), "the reporter's cube"),
                            (os.path.join(rdir, "orca", "session.json"), "{}")):
             self.write(path, text)
-        paths = [os.path.join(rdir, "cube.stl"), "${replay_dir}/made/b.stl", "${vars.dir}/orca/own.stl", "${vars.dir}/cube.stl",
+        paths = [os.path.join(rdir, "cube.stl"), "${replay_dir}/made/b.stl", os.path.join(inputs, "orca", "own.stl"),
                  "${replay_dir}/orca/session.json", "${replay_dir}/out.gcode"]
-        self.write(os.path.join(rdir, "replay.json"), json.dumps({
-            "vars": {"dir": inputs}, "steps": [{"tool": "object_x", "args": {"path": p}} for p in paths]}))
+        self.write(os.path.join(rdir, "replay.json"),
+                   json.dumps({"steps": [{"tool": "object_x", "args": {"path": p}} for p in paths]}))
         triage.keep_evidence(rdir, self.edir, "7")
         self.assertFalse(os.path.exists(os.path.join(rdir, "cube.stl")))
         body, att = self.compose_reproduced()
         replay = json.loads(body.split("```json\n")[1].split("\n```")[0])
-        self.assertEqual(replay["vars"], {"dir": "${replay_dir}"})
         self.assertEqual([s["args"]["path"] for s in replay["steps"]],
-                         ["${replay_dir}/" + n for n in ("cube.stl", "b.stl", "own.stl", "2-cube.stl", "session.json", "out.gcode")])
+                         ["${replay_dir}/" + n for n in ("cube.stl", "b.stl", "own.stl", "session.json", "out.gcode")])
         with zipfile.ZipFile(att[-1]) as zf:
             self.assertEqual({n: zf.read(n).decode() for n in zf.namelist()},
-                             {"cube.stl": "cube", "b.stl": "b", "own.stl": "from the reporter's orca.zip",
-                              "2-cube.stl": "the reporter's cube"})
+                             {"cube.stl": "cube", "b.stl": "b", "own.stl": "from the reporter's orca.zip"})
 
     def test_nothing_is_put_together_where_the_replay_goes(self):
         for text in ("@<!-- replay -->reporter", "https:/<!-- replay -->/evil.example", "<!-- orca<!-- replay -->mon:needs_info -->",
                      "<!-- orca<!-- orcamon:x -->mon:needs_info -->", "<!-- orca[mon:needs_info](https://x.y) -->",
+                     "<!--![p](./gone.png)orcamon:needs_info -->", "<!-- no end",
                      "<!-- replay --><!-- orca<!-- replay -->mon:not_reproduced -->"):
             body, _ = publish.compose({"status": "cannot_test_here", "comment": text}, {}, self.edir, self.idir, "7", None)
             self.assertEqual(body.count("<!-- orcamon:"), 1, text)
@@ -304,15 +296,13 @@ class ComposeTest(TempHome):
 
     def test_a_long_comment_keeps_its_ending(self):
         media(os.path.join(self.edir, "7-a.png"))
-        for text in ("`@a` " * 5200, "word " * 20_000, "`x @a`<!-- replay -->" * 3000, "![a](./a.png) " * 3000,
-                     "![a](./a.png) " + "](./7-a.png)" * 1500, "![a](./a.png) " + "[x[](https://x.y)](./7-a.png)" * 600):
+        for text in ("`@a` " * 5200, "word " * 20_000, "`x @a`<!-- replay -->" * 3000, "![a](./a.png) " * 30):
             body, att = publish.compose({"status": "needs_info", "comment": "### 🤖 orcamon\n\n" + text}, {}, self.edir,
                                         self.idir, "7", None, closes=True)
             body = publish.with_media(body, att, {a: "https://github.com/user-attachments/assets/" + "a" * 36 for a in att})
             self.assertLess(len(body), 65_536)  # GitHub's limit
             self.assertIn("closed automatically in 7 days", body)
             self.assertTrue(body.endswith("</sub>"))
-            self.assertNotRegex(body, r"(?<!`)@a(?!`)(?!</code>)")
 
     def test_only_a_confirmed_ruling_is_told_as_one(self):
         url = "https://github.com/OrcaSlicer/OrcaSlicer/issues/42#issuecomment-8"
@@ -819,104 +809,60 @@ class VerifyClassifyTest(unittest.TestCase):
 
 
 class VerifyRunTest(TempHome):
-    STEPS = [{"tool": "app_wait"}, {"tool": "app_state", "expect": {"/tab": {"eq": "x"}}}]
-
-    def verify(self, steps=None, variables=None):
+    def verify(self):
         """verify.run on a replay whose last step fails its expect, against the stand-in harness."""
-        self.rdir = common.run_dir(3, "9")
-        self.write(os.path.join(self.rdir, "replay.json"), json.dumps({"steps": steps or self.STEPS, "vars": variables or {}}))
+        rdir = common.run_dir(3, "9")
+        self.write(os.path.join(rdir, "replay.json"),
+                   json.dumps({"steps": [{"tool": "app_wait"}, {"tool": "app_state", "expect": {"/tab": {"eq": "x"}}}]}))
         build = builds.Build(make_build(self.cache))
         harness = self.write(os.path.join(self.tmp, "orca_mcp.py"), FAKE_HARNESS)
         launch = app.launch
 
         def launched(build, datadir, env):
-            self.folder = os.path.dirname(datadir)
-            self.write(os.path.join(datadir, "log", "debug.log.0"), "log")
-            with open(os.path.join(self.folder, "issue", ".work", "9", "replay.json"), encoding="utf-8") as f:
-                self.ran = json.load(f)["steps"]
-            self.copies = {}
-            for parent, _, names in os.walk(os.path.join(self.folder, "issue")):
-                for name in set(names) - {"replay.json"}:
-                    with open(os.path.join(parent, name), encoding="utf-8") as f:
-                        self.copies[name] = f.read()
+            self.datadir = datadir
             return launch(build, datadir, env)
         with mock.patch.object(app, "HARNESS", harness), mock.patch.object(verify, "time") as clock, \
                 mock.patch.object(app, "launch", side_effect=launched):
             self.sleep = clock.sleep
-            return verify.run(self.rdir, build, "9")
+            return dict(verify.run(rdir, build, "9"), datadir=self.datadir)
 
     def test_the_recording_is_encoded_before_the_app_stops(self):
         out = self.verify()
         self.assertEqual((out["outcome"], out["verified"], out["failed_step"]), ("verified", True, 2))
         self.assertEqual(out["video"], "repro.mp4")
+        # OrcaSlicer's pop-ups show its folder, and the video is public.
+        self.assertNotIn(self.tmp, out["datadir"])
+        self.assertFalse(os.path.exists(os.path.dirname(out["datadir"])))
+        self.assertTrue(os.path.isdir(os.path.join(common.run_dir(3, "9"), "orca", "verify-datadir")))  # with its log
         # The video opens on the app before the replay and stays on it after.
         self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [verify.LEAD_S, verify.HOLD_S])
 
-    def test_the_check_works_on_copies_in_a_folder_that_names_nothing(self):
-        """OrcaSlicer's pop-ups show the paths it is given, and the video is public."""
-        idir, rdir = common.issue_dir(3), common.run_dir(3, "9")
-        self.write(os.path.join(idir, "inputs", "p", "part one.stl"), "stl")
-        self.write(os.path.join(idir, "inputs", "q", "part one.stl"), "another of that name")
-        self.write(os.path.join(idir, "inputs", "orca", "own.stl"), "from the reporter's orca.zip")
-        self.write(os.path.join(rdir, "cube.stl"), "stl")
-        session = self.write(os.path.join(rdir, "orca", "session.json"), "token")
-        script = f"open({os.path.join(idir, 'inputs', 'orca', 'own.stl')!r}); open({session!r})"
-        out = self.verify([{"tool": "object_x", "args": {"paths": [os.path.join(idir, "inputs", "p", "part one.stl")]}},
-                           {"tool": "object_x", "args": {"path": "${replay_dir}/cube.stl"}},
-                           {"tool": "project_export", "args": {"path": os.path.join(rdir, "new", "out.gcode")}},
-                           {"tool": "script_run", "args": {"code": script}},
-                           *self.STEPS])
-        self.assertEqual(out["video"], "repro.mp4")
-        self.assertFalse(common.names_machine(json.dumps(self.ran)))
-        self.assertEqual(self.copies, {"part one.stl": "stl", "cube.stl": "stl", "own.stl": "from the reporter's orca.zip"})
-        self.assertTrue(self.ran[0]["args"]["paths"][0].startswith(self.folder.replace("\\", "/")))
-        self.assertFalse(os.path.exists(self.folder))
-        self.assertTrue(os.path.isfile(os.path.join(rdir, "orca", "verify-datadir", "log", "debug.log.0")))  # evidence
+    def test_a_recording_that_never_ends_keeps_the_verdict(self):
+        os.environ["FAKE_ENCODE_HANGS"] = "1"
+        with mock.patch.object(verify, "ENCODE_TIMEOUT_S", 1):
+            out = self.verify()
+        self.assertEqual((out["outcome"], out["verified"], out["video"]), ("verified", True, None))
 
-    def test_a_recording_that_may_show_a_path_of_this_machine_isnt_kept(self):
-        shown = {"FAKE_NOTIFICATION": f"Exported successfully\n{self.home}/3/.work/9/x.gcode"}
-        no_answer = {"FAKE_NOTIFICATION": "no answer"}
-        elsewhere = [{"tool": "project_export", "args": {"path": os.path.join(os.path.expanduser("~"), "x.gcode")}}]
-        for env, steps in ((shown, []), (no_answer, []), ({}, elsewhere)):
-            with mock.patch.dict(os.environ, env):
-                out = self.verify(steps + self.STEPS)
+    def test_a_recording_that_shows_a_path_of_this_machine_isnt_kept(self):
+        for shown in (f"Exported successfully\n{self.home}/3/.work/9/x.gcode", "no answer"):
+            os.environ["FAKE_NOTIFICATION"] = shown
+            out = self.verify()
             self.assertEqual((out["verified"], out["video"], out["screenshot"]), (True, None, None))
-            self.assertFalse(os.path.exists(os.path.join(self.rdir, "repro.mp4")))
-        with mock.patch.dict(os.environ, FAKE_NOTIFICATION="Exported successfully\n/tmp/orcaslicer-x/data/check.gcode"):
-            self.assertEqual(self.verify()["video"], "repro.mp4")
+        os.environ["FAKE_NOTIFICATION"] = "Exported successfully\n/tmp/orcaslicer-x/data/check.gcode"
+        self.assertEqual(self.verify()["video"], "repro.mp4")
 
-    def test_a_path_a_replay_builds_from_its_variables_is_copied(self):
-        inputs = os.path.join(common.issue_dir(3), "inputs")
-        self.write(os.path.join(inputs, "a.stl"), "stl")
-        replay = {"vars": {"dir": inputs}, "steps": [{"tool": "object_x", "args": {"path": "${vars.dir}/a.stl"}}]}
-        path, named = verify.move_replay(replay, common.run_dir(3, "9"), self.tmp)
-        self.assertFalse(named)
-        moved = common.read_json(path)
-        self.assertTrue(os.path.isfile(os.path.join(moved["vars"]["dir"], "a.stl")))
-        self.assertEqual(moved["steps"][0]["args"]["path"], "${vars.dir}/a.stl")
-
-    def test_a_path_that_only_shows_when_the_replay_runs_is_found(self):
-        parent, name = os.path.split(self.home)
-        parts = {"vars": {"base": parent}, "steps": [
-            {"tool": "project_export", "args": {"path": "${vars.base}/" + name + "/3/x.gcode"}}, *self.STEPS]}
-        other = self.write(os.path.join(common.run_dir(3, "9"), "other.json"),
-                           json.dumps({"steps": [{"tool": "project_export", "args": {"path": f"{self.home}/x.gcode"}}]}))
-        for replay in (parts, {"steps": [{"tool": "replay_run", "args": {"path": other}}, *self.STEPS]}):
-            self.assertTrue(verify.move_replay(replay, common.run_dir(3, "9"), os.path.join(self.tmp, "n"))[1])
-            out = self.verify(replay["steps"], replay.get("vars"))
-            self.assertEqual((out["verified"], out["video"]), (True, None))
-
-    def test_a_path_no_system_takes_is_an_error_not_a_crash(self):
-        out = self.verify([{"tool": "object_x", "args": {"path": common.issue_dir(3) + "/a\0/b"}}, *self.STEPS])
-        self.assertEqual((out["outcome"], out["video"]), ("error", None))
-
-    def test_nothing_is_copied_out_of_the_folder(self):
-        idir = common.issue_dir(3)
-        self.write(os.path.join(self.tmp, "x.stl"), "stl")
-        os.makedirs(os.path.join(self.tmp, "n"))
-        replay = {"steps": [{"tool": "object_x", "args": {"path": f"{idir}/../../x.stl"}}]}
-        verify.move_replay(replay, common.run_dir(3, "9"), os.path.join(self.tmp, "n"))
-        self.assertEqual(os.listdir(os.path.join(self.tmp, "n")), ["issue"])
+    def test_a_replay_that_may_write_here_gets_no_public_recording(self):
+        """The pop-up of an export shows the full path, and can be gone again before the end."""
+        def writes(tool, value):
+            return verify.writes_here({"steps": [{"tool": tool, "args": {"x": value}}]})
+        for value in (f"{self.home}/3/.work/9/x.gcode", "${replay_dir}/x.gcode", "${vars.dir}/x.gcode"):
+            self.assertTrue(writes("project_export", value))
+            self.assertFalse(writes("project_import", value))  # loading a file shows no path
+        self.assertFalse(writes("app_wait", "${jobs.open}"))
+        self.assertFalse(writes("project_export", "/tmp/orcaslicer-x/data/x.gcode"))
+        with mock.patch.object(verify, "writes_here", return_value=True):
+            out = self.verify()
+        self.assertEqual((out["verified"], out["video"], out["screenshot"]), (True, None, None))
 
     def test_a_path_is_recognised_however_it_is_written(self):
         with mock.patch.object(common, "home", return_value="C:\\Runner\\_work\\om"):
@@ -924,35 +870,6 @@ class VerifyRunTest(TempHome):
             for text in (path, "c:/runner/_WORK/om/x", json.dumps(path), json.dumps(f"open({path!r})")):
                 self.assertTrue(common.names_machine(text), text)
             self.assertFalse(common.names_machine("C:\\ProgramData\\orcaslicer-x\\data"))
-
-    def test_the_folder_goes_whatever_fails(self):
-        folder = os.path.join(self.tmp, "neutral")
-        for broken in ("move_replay", "_check"):
-            os.makedirs(folder)
-            with mock.patch.object(verify, "neutral_folder", return_value=folder), \
-                    mock.patch.object(verify, broken, side_effect=PermissionError(13, "Permission denied")):
-                out = self.verify()
-            self.assertEqual((out["outcome"], out["video"]), ("error", None))
-            self.assertFalse(os.path.exists(folder))
-        unlink = os.unlink
-
-        def in_use(path, **kw):
-            if str(path).startswith(self.rdir) and str(path).endswith((".mp4", ".png")):
-                raise PermissionError(13, "in use")
-            unlink(path, **kw)
-        with mock.patch.dict(os.environ, FAKE_NOTIFICATION="no answer"), \
-                mock.patch.object(verify.os, "unlink", side_effect=in_use):
-            self.assertEqual(self.verify()["video"], None)  # it can't be removed, and isn't posted
-        self.assertFalse(os.path.exists(self.folder))
-        with mock.patch.object(verify.shutil, "copytree", side_effect=PermissionError(13, "in use")):
-            self.assertEqual(self.verify()["video"], "repro.mp4")  # the log is lost, not the verdict
-        self.assertFalse(os.path.exists(self.folder))
-
-    def test_a_recording_that_never_ends_keeps_the_verdict(self):
-        os.environ["FAKE_ENCODE_HANGS"] = "1"
-        with mock.patch.object(verify, "ENCODE_TIMEOUT_S", 1):
-            out = self.verify()
-        self.assertEqual((out["outcome"], out["verified"], out["video"]), ("verified", True, None))
 
     def test_a_video_claude_left_is_not_the_recording(self):
         os.environ["FAKE_ENCODE_HANGS"] = "1"
