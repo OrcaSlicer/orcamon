@@ -54,9 +54,10 @@ class ChecksTest(unittest.TestCase):
                      "\\<code>@reporter</code>", "<![CDATA[<code>@reporter</code>]]>", "<?<code>@reporter</code>?>",
                      "<!X <code>@reporter</code>>", "<!-- <code> -->@reporter</code>", "<code>\n\n@reporter</code>",
                      "@&#114;eporter", "&#64;&#x72;eporter", "&#[64](https://x.y);reporter", "@[](https://x.y)reporter",
+                     "&#" + "0" * 5000 + "64;reporter", "&#x" + "0" * 5000 + "40;reporter", "&#0000000064;reporter",
                      "&#64;reporter", "&#x40;reporter", "&commat;reporter", "<code>x</code>@reporter"):
             left = safe.sub("", texts.clean_text(text))
-            self.assertNotRegex(html.unescape(left), r"(?<![A-Za-z0-9])@[A-Za-z0-9]", text)
+            self.assertNotRegex(html.unescape(re.sub("0{9,}", "", left)), r"(?<![A-Za-z0-9])@[A-Za-z0-9]", text)
 
     def test_an_outside_link_written_with_entities_is_taken_out(self):
         for text in ("https:&#[47](https://x.y);/evil.example", "[x](https:&#47;&#47;evil.example)", "https&colon;//evil.example", "www&period;evil.example/x"):
@@ -64,6 +65,12 @@ class ChecksTest(unittest.TestCase):
 
     def test_a_credential_written_with_entities_is_found(self):
         self.assertIn("credential", texts.leaks("`ghp&#95;" + "a" * 36 + "`"))
+
+    def test_a_number_no_character_has_is_left_alone(self):
+        for text in ("&#" + "6" * 5000 + ";", "&#x" + "f" * 5000 + ";", "&#" + "0" * 5000 + ";"):
+            self.assertEqual(texts.clean_text(text), text)
+            self.assertIsNone(texts.leaks(text))
+        self.assertIn("credential", texts.leaks("gh&#" + "0" * 5000 + "112;_" + "a" * 36))
 
     def test_a_credential_a_link_split_is_found(self):
         self.assertEqual(texts.fit_reason("It has ghp_" + "a" * 10 + "[aaa](https://x.y)" + "a" * 23 + " in it."), "")

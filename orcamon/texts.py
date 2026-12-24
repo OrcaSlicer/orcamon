@@ -18,11 +18,19 @@ MAX_REASON = 300
 
 # ---- checks --------------------------------------------------------------------------------------
 
+def _unescape(text):
+    """html.unescape, which refuses a number of thousands of digits, for numbers of any length."""
+    def short(m):
+        digits = (m[2] or m[3]).lstrip("0") or "0"
+        return f"&#{m[1] or ''}{digits};" if len(digits) < 8 else "\ufffd"
+    return html.unescape(re.sub(r"&#(?:([xX])([0-9a-fA-F]{8,})|([0-9]{8,}));?", short, text))
+
+
 def _spelled_out(text):
     """text with the HTML entities for letters, digits and @ : / . replaced by the characters: GitHub reads a
     mention or a link in them all the same."""
     def char(m):
-        c = html.unescape(m.group(0).rstrip(";") + ";")
+        c = _unescape(m.group(0).rstrip(";") + ";")
         return c if c in "@:/." or (c.isascii() and c.isalnum()) else m.group(0)
     return re.sub(r"&(?:#\d+|#[xX][0-9a-fA-F]+|commat|colon|sol|period);?", char, text)
 
@@ -78,7 +86,7 @@ def clean_text(text, limit=None):
 def leaks(text):
     """Why text must not be posted: it holds something that looks like a credential, as it is or written with
     HTML entities."""
-    text += "\n" + html.unescape(text)
+    text += "\n" + _unescape(text)
     m = common.SECRET_RE.search(text)
     if m:
         return f"it contains something that looks like a credential ({m.group(0)[:10]}…)"

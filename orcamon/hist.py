@@ -102,10 +102,7 @@ def _inline_comment(record, hist_path):
     if not os.path.normcase(path).startswith(os.path.normcase(work) + os.sep):
         raise ValueError("comment_file must be a file in this issue's .work folder")
     with open(path, encoding="utf-8") as f:
-        text = f.read()
-    if len(text) > MAX_COMMENT:
-        raise ValueError(f"the comment is too long ({len(text)} > {MAX_COMMENT} characters)")
-    record["comment"] = text
+        record["comment"] = f.read()
     return record
 
 
@@ -202,6 +199,10 @@ def claude_record_problems(record):
     if status == "out_of_scope" and len(reason) > texts.MAX_REASON:
         problems.append(f"scope_reason is {len(reason)} characters long, and the bot posts at most "
                         f"{texts.MAX_REASON}: shorten it")
+    if len(str(record.get("comment") or "")) > MAX_COMMENT:
+        problems.append(f"the comment is too long ({len(str(record['comment']))} > {MAX_COMMENT} characters)")
+    if status != "reproduced" and record.get("by_design"):
+        problems.append("by_design is for a reproduced bug: leave it out")
     asked = record.get("missing_info")
     if status == "needs_info" and record.get("fixed_by") and isinstance(asked, list) and len(asked) > 1:
         problems.append("with fixed_by the bot asks the reporter to try the nightly, which is one of the two things a "

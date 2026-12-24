@@ -166,8 +166,8 @@ OrcaSlicer's pop-ups show full paths, which in the run's own folder have the run
 name. So the check works on copies in a new folder under `/tmp` (on Windows, under `ProgramData`): the app's
 data folder, the replay with its paths rewritten, and the files it uses. The folder is removed afterwards.
 
-The recording isn't posted when the replay still names a path in the run's folder or the account's, when a pop-up
-shows one at its end, or when OrcaSlicer can't say. A path that a script in the replay puts together itself,
+The recording isn't posted when the replay, with its variables filled in, or a replay that it runs still names a
+path in the run's folder or the account's, when a pop-up shows one at its end, or when OrcaSlicer can't say. A path that a script in the replay puts together itself,
 and whose pop-up is gone by then, would get past that.
 
 ## Usage and limits
@@ -301,8 +301,8 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   the same checks. Public logs carry status lines only: no issue text, transcripts or tokens. The run's
   summary, public too, also shows the comment and Claude's summary of its run, both cleaned and checked
   as a posted comment is. A posted replay's models, projects and presets go in a zip among the run's
-  artifacts, without a reporter's original, a file that names a post-processing script, or one holding
-  anything like a credential. `orcamon-app launch` keeps the app's MCP token out of Claude's transcript.
+  artifacts, without a reporter's original, a file that names a post-processing script or a path of the
+  machine, or one holding anything like a credential. `orcamon-app launch` keeps the app's MCP token out of Claude's transcript.
 - **Claude's files:** its permission rules name the issue's folder by its absolute path, so they hold
   wherever its shell has moved, and its temporary files go to the run's folder, which the runner
   empties after the job.

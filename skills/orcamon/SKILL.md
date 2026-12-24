@@ -239,9 +239,9 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
 ## 6. Capture (only when reproduced)
 
 1. `replay_export {"path":"<abs work dir>/replay.json"}`, then edit it: keep the shortest path to the
-   bug, no recording steps (the bot records the replay itself), files from `inputs/` only, and end with
-   **one step whose `expect` asserts the correct behaviour**, so the replay fails on today's build
-   exactly at its last step.
+   bug, leave out recording steps (the bot records the replay itself), load files only from `inputs/` or, for
+   the stand-ins you made, from your work dir, and end with **one step whose `expect` asserts the correct
+   behaviour**, so the replay fails on today's build exactly at its last step.
 2. Check it: `orcamon-app launch --fresh`, then `orcamon-app run-replay <abs work dir>/replay.json --out
    <abs work dir>/check`. It must fail at the last step with `reason.kind` `expect`. Fix it until it does.
    The replay is optional: if no `expect` can assert the bug, or it still won't fail there after a few

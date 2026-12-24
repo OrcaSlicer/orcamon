@@ -77,12 +77,14 @@ def strings(value, change):
 
 def move_replay(replay, rdir, folder):
     """Copy the replay into folder, with the files it uses and every path into the issue's folder pointing to
-    the copies: OrcaSlicer shows the paths it is given. Returns the copy's path."""
+    the copies: OrcaSlicer shows the paths it is given. Returns the copy's path, and whether it can show a path of
+    this machine all the same: in an argument, once its variables are filled in, or in a replay that it runs."""
     idir = os.path.dirname(os.path.dirname(rdir))
     moved = f"{folder}/issue".replace("\\", "/")  # a slash works on every OS, also inside a script's strings
     roots = {idir, os.path.realpath(idir)}
     roots |= {r.replace(os.sep, "/") for r in roots} | {r.replace("\\", "\\\\") for r in roots}
     roots = sorted(roots, key=len, reverse=True)
+    others = []
 
     def change(text):
         for root in roots:
@@ -101,13 +103,20 @@ def move_replay(replay, rdir, folder):
             private = os.path.realpath(path).startswith(os.path.join(os.path.realpath(rdir), "orca") + os.sep)
             if os.path.isfile(path) and not private:  # orca/ holds the app's data and its session
                 shutil.copyfile(path, there)
+                if there.lower().endswith(".json"):
+                    others.append(there)
         return text
     replay = guard.expand(replay, rdir, {})
     variables = replay["vars"] if isinstance(replay.get("vars"), dict) else {}
     strings(guard.expand(replay, None, variables), bring)
     path = f"{moved}/{os.path.relpath(rdir, idir)}/replay.json".replace("\\", "/")
-    common.write_json(path, strings(replay, change))
-    return path
+    replay = strings(replay, change)
+    common.write_json(path, replay)
+    shown = [json.dumps(guard.expand(replay, None, strings(variables, change)), ensure_ascii=False)]
+    for other in others:
+        with open(other, encoding="utf-8", errors="replace") as f:
+            shown.append(f.read())
+    return path, any(map(common.names_machine, shown))
 
 
 def shows_machine(env):
@@ -146,11 +155,12 @@ def run(rdir, build, mark):
     folder, may_post = None, False
     try:
         folder = neutral_folder()
-        path = move_replay(replay, rdir, folder)
-        may_post = _check(rdir, build, mark, replay, path, os.path.join(folder, "data"), out)
-    except OSError as e:
+        path, named = move_replay(replay, rdir, folder)
+        # A pop-up can come and go during the replay, so a recording of one that names such a path isn't posted.
+        may_post = _check(rdir, build, mark, replay, path, os.path.join(folder, "data"), out) and not named
+    except (OSError, ValueError) as e:  # ValueError: a path no system takes
         out.setdefault("outcome", "error")
-        out.setdefault("detail", f"{type(e).__name__}: {e.strerror}")
+        out.setdefault("detail", f"{type(e).__name__}: {getattr(e, 'strerror', None) or e}")
     finally:
         for key, name in media.items():
             if os.path.isfile(os.path.join(rdir, name)):
@@ -174,13 +184,12 @@ def run(rdir, build, mark):
 
 def _check(rdir, build, mark, replay, path, datadir, out):
     """Run the replay at path in a fresh app on datadir and record it, with the verdict into out. Returns whether
-    the recording and the screenshot may be posted: neither the replay nor a pop-up names this machine."""
+    the recording and the screenshot may be posted: no pop-up names this machine at the end."""
     os.makedirs(datadir)
     orca = os.path.join(rdir, "orca")
     os.makedirs(orca, exist_ok=True)
     env = dict(app.app_env(os.path.join(orca, "verify-session.json")), ORCAMON_MARK=mark)
-    # A pop-up can come and go during the replay, so a recording of one that names such a path isn't posted.
-    named, clean = common.names_machine(json.dumps(common.read_json(path), ensure_ascii=False)), False
+    clean = False
     try:
         p = app.launch(build, datadir, env)
         if p.returncode != 0:
@@ -196,7 +205,7 @@ def _check(rdir, build, mark, replay, path, datadir, out):
         outcome, detail = classify(replay, result)
         out.update(outcome=outcome, detail=detail, verified=outcome == "verified",
                    failed_step=(result or {}).get("failed_step"), steps=len(replay.get("steps") or []))
-        clean = not named and not shows_machine(env)
+        clean = not shows_machine(env)
         time.sleep(HOLD_S)
         finish_recording(env)
         _harness(["screenshot", os.path.join(rdir, "verify-final.png"), "--target", "main"], env, 60)
