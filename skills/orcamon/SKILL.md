@@ -82,7 +82,8 @@ concluded then, and work out what is being said and what would move the issue fo
 
 - **A maintainer's instructions:** do what they ask, whether that is a test, a second look or an explanation.
 - **New information** (a file, steps, settings, an answer, what happened when they tried something): test with it
-  when it can change the result.
+  when it can change the result. That they can't give what you asked for is an answer too: try what you can without
+  it, and see what else they could give that would settle it.
 - **An objection to the result, or an argument about it:** weigh it. Check the point itself, against your
   evidence, the source, the thread, or a test aimed at it. If it holds, say so and correct the verdict. If it
   doesn't, say why, with what shows it. Insisting is no evidence, and neither is your earlier verdict.
@@ -324,7 +325,7 @@ of your work dir.
 - `needs_info`: the next step is the reporter's: a file, a setting or an answer only they have. Also when
   it didn't happen and one of the conditions above fails in a way the reporter can help with: you had
   only a stand-in, the report doesn't say which OS, or the bug comes and goes (ask for what would catch
-  it: a log, a crash report, how often and after what). The issue closes 7 days later if nobody replies,
+  it: a log, a crash report, how often and after what). The issue closes 7 days later unless they reply with it,
   so **ask for at most two things**, those that would settle the most, and list them in `missing_info`. Put
   the one that is easiest for the reporter first. Trying the nightly is one of the two, also when the bot asks
   it (`fixed_by`): then `missing_info` holds one thing, or only whether it still happens there. Never make up a question to fit this status.

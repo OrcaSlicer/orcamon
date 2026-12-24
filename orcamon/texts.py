@@ -128,14 +128,16 @@ def fixed_in_nightly(fix):
 
 def ending(status, closes):
     """What follows Claude's comment for a result: the hidden mark, and the notice when the issue will
-    close unless someone objects or answers."""
+    close unless someone objects or answers. A response on an issue that waits for information (answered)
+    says that it still does, and the wait starts again from it."""
     if not closes:
         return labels.RESULT_MARK
     if status == "needs_info":
         return (f"{labels.NEEDS_INFO_MARK}\nThis issue will be closed automatically in {labels.NEEDS_INFO_DAYS} days "
-                "if there is no reply.\n\n"
-                "- To keep it open, reply, ideally with what's asked for above.\n"
-                "- If you can't provide it, say so, and the issue stays open.")
+                "unless you reply with what's asked for above.")
+    if status == "answered":
+        return (f"{labels.NEEDS_INFO_MARK}\nThe bot still needs what it asked for earlier to test this. This issue "
+                f"will be closed automatically in {labels.NEEDS_INFO_DAYS} days unless you reply with it.")
     return (f"{labels.CLOSE_MARK}\nThis issue will be closed automatically in {labels.CLOSE_DAYS} days.\n\n"
             "- If you agree, 👍 this comment.\n"
             "- To keep it open, 👎 this comment or reply. With a project file or the steps that show the problem, "

@@ -174,10 +174,13 @@ class ComposeTest(TempHome):
         self.assertIn("closed automatically in 3 days", body)
         body = self.ending("needs_info", True)
         self.assertIn(labels.NEEDS_INFO_MARK, body)
-        self.assertIn("closed automatically in 7 days if there is no reply", body)
+        self.assertIn("closed automatically in 7 days unless you reply with what's asked for above", body)
+        body = self.ending("answered", True)
+        self.assertIn(labels.NEEDS_INFO_MARK + "\nThe bot still needs what it asked for earlier", body)
+        self.assertIn("closed automatically in 7 days unless you reply with it", body)
 
     def test_a_result_that_closes_nothing_promises_nothing(self):
-        for status in ("reproduced", "cannot_test_here", "needs_info", "not_reproduced"):
+        for status in ("reproduced", "cannot_test_here", "needs_info", "not_reproduced", "answered"):
             body = self.ending(status, False)
             self.assertIn(labels.RESULT_MARK, body)
             self.assertNotIn("closed automatically", body)
@@ -365,15 +368,18 @@ class WillCloseTest(TempHome):
     HERE, OTHER = common.this_os(), next(o for o in common.OSES if o != common.this_os())
     BUILD = "20261221-1651-abcdef1"
     REPLY = {"id": 2, "body": "here is the project", "user": {"type": "User"}}
+    ASKED = {"id": 3, "body": f"Need the 3MF.\n\n{labels.NEEDS_INFO_MARK}", "user": {"type": "Bot"}}
 
-    def closes(self, record, oses=(), state="open", merged=False, build=BUILD, names=(), later=(), edited=False, **kw):
-        """will_close for an issue Claude read with one comment; later and edited are what came during the run."""
+    def closes(self, record, oses=(), state="open", merged=False, build=BUILD, names=(), results=(), later=(),
+               edited=False, **kw):
+        """will_close for an issue Claude read with one comment and the bot's results; later and edited are what
+        came during the run."""
         body = "### Operating System (OS)\n\n" + ", ".join(oses) + "\n\n### OS Version\n\nx" if oses else "no form"
         first = {"id": 1, "body": "same here", "user": {"type": "User"}}
-        common.write_json(common.issue_json(42), {"issue": {"body": body}, "comments": [first]})
+        common.write_json(common.issue_json(42), {"issue": {"body": body}, "comments": [first, *results]})
         issue = {"state": state, "body": body + (" and a file" if edited else ""), "labels": [{"name": n} for n in names]}
         with mock.patch.object(github, "merged_into", return_value=merged) as self.asked, \
-                mock.patch.object(github, "get_all", return_value=[first, *later]):
+                mock.patch.object(github, "get_all", return_value=[first, *results, *later]):
             return publish.will_close(record, issue, "o/r", 42, publish.confirmed_fix(record, "o/r", build), **kw)
 
     def setUp(self):
@@ -388,12 +394,31 @@ class WillCloseTest(TempHome):
         return self.not_reproduced(), {"status": "needs_info"}
 
     def test_only_two_results_close_an_open_issue(self):
-        for status in ("reproduced", "cannot_test_here", "out_of_scope"):
+        for status in ("reproduced", "cannot_test_here", "out_of_scope", "answered"):
             self.assertFalse(self.closes({"status": status}))
         for record in self.closing_results():
             self.assertTrue(self.closes(record))
             self.assertFalse(self.closes(record, state="closed"))
             self.assertFalse(publish.will_close(record, None, "o/r", 42))  # GitHub can't say
+
+    def test_an_answer_leaves_a_waiting_issue_waiting(self):
+        """The 7 days start again from an answer, but only after a request that the issue still waits on."""
+        answer, waiting = {"status": "answered"}, [labels.NEEDS_INFO]
+        other = {"id": 4, "body": f"It happens.\n\n{labels.RESULT_MARK}", "user": {"type": "Bot"}}
+        two_marks = dict(self.ASKED, body=self.ASKED["body"] + labels.RESULT_MARK)
+        self.assertTrue(self.closes(answer, names=waiting, results=[self.ASKED]))
+        for why, change in (("the label is off", {"names": []}),
+                            ("it is reproduced", {"names": waiting + [labels.VERIFIED]}),
+                            ("a newer result asks nothing", {"results": [self.ASKED, other]}),
+                            ("the bot never asked", {"results": []}),
+                            ("a person pasted the mark", {"results": [dict(self.ASKED, user={"type": "User"})]}),
+                            ("the result has two marks", {"results": [two_marks]}),
+                            ("the issue is closed", {"state": "closed"}),
+                            ("a reply came during the run", {"later": [self.REPLY]}),
+                            ("an attachment was missed", {"not_downloaded": ["x"]})):
+            self.assertFalse(self.closes(answer, **{"names": waiting, "results": [self.ASKED], **change}), why)
+        with mock.patch.object(github, "get_all", side_effect=github.GitHubError(502, "x")):
+            self.assertFalse(publish.waits_for_info("o/r", 42, waiting))
 
     def test_a_question_about_a_reproduced_bug_doesnt_close_it(self):
         self.assertFalse(self.closes({"status": "needs_info"}, names=["bug", "bot_verified"]))
@@ -584,6 +609,21 @@ class PublishMainTest(TempHome):
             self.assertEqual(publish.main([]), 0)
         self.assertIn("Under Help.\n\n" + labels.RESULT_MARK, post.call_args[0][2])
         apply.assert_called_once_with("OrcaSlicer/OrcaSlicer", 42, ["bot_cant_reproduce"], [], [])
+
+    def test_an_answer_on_a_waiting_issue_says_that_it_still_waits(self):
+        common.write_json(common.issue_json(42), {"issue": {"body": ""}, "comments": []})
+        claude_record(42, "7", status="answered", comment="### 🤖 orcamon: in reply to your comment\n\nUnder Help.")
+        issue = {"state": "open", "body": "", "labels": [{"name": labels.NEEDS_INFO}]}
+        asked = {"id": 1, "body": f"Need the 3MF.\n\n{labels.NEEDS_INFO_MARK}", "user": {"type": "Bot"}}
+        with mock.patch.object(publish, "post_comment", return_value=("https://github.com/x#c", True)) as post, \
+                mock.patch.object(github, "get", return_value=issue), mock.patch.object(github, "react"), \
+                mock.patch.object(github, "get_all", return_value=[asked]), mock.patch.object(labels, "apply") as apply:
+            self.assertEqual(publish.main([]), 0)
+        body = post.call_args[0][2]
+        self.assertIn("Under Help.\n\n" + labels.NEEDS_INFO_MARK + "\nThe bot still needs what it asked for earlier", body)
+        self.assertIn("closed automatically in 7 days unless you reply with it", body)
+        self.assertEqual(body.count("<!-- orcamon:"), 1)
+        apply.assert_called_once_with("OrcaSlicer/OrcaSlicer", 42, [labels.NEEDS_INFO], [], [])
 
     def test_an_answer_with_nothing_to_say_posts_nothing(self):
         for comment in (None, " \n"):

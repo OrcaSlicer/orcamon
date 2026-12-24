@@ -125,17 +125,35 @@ def will_close(record, issue, repo, number, fix=None, not_downloaded=()):
     on Claude's word alone. When in doubt, no: the result is posted and the issue stays open. fix: the pull
     request that fixes the bug in the tested build (confirmed_fix).
 
-    Neither closing result counts when the bot missed something the reporter gave: an attachment it
-    couldn't download (not_downloaded), or a comment or an edit made while the run was going."""
-    if not is_open(issue) or record["status"] not in ("needs_info", "not_reproduced") or not_downloaded:
+    A response that leaves the last verdict standing (answered) closes the issue when that verdict was a
+    request for information the issue still waits for.
+
+    No result counts when the bot missed something the reporter gave: an attachment it couldn't download
+    (not_downloaded), or a comment or an edit made while the run was going."""
+    status = record["status"]
+    if not is_open(issue) or status not in ("needs_info", "not_reproduced", "answered") or not_downloaded:
         return False
-    if record["status"] == "needs_info":
+    if status == "not_reproduced":
+        settled = not_reproduced_counts(record, issue, fix)
+    else:
         # A question about a bug the bot has reproduced doesn't put the bug in doubt. `bug` says nothing
         # here: the issue form sets it on every report.
-        settled = labels.VERIFIED not in [lbl.get("name") for lbl in issue.get("labels") or []]
-    else:
-        settled = not_reproduced_counts(record, issue, fix)
+        names = [lbl.get("name") for lbl in issue.get("labels") or []]
+        settled = labels.VERIFIED not in names and (status == "needs_info" or waits_for_info(repo, number, names))
     return settled and not changed_since_read(repo, number, issue)
+
+
+def waits_for_info(repo, number, names):
+    """Whether the bot's last result asked the reporter for information, on an issue with the labels names
+    that still carries that request's label."""
+    if labels.NEEDS_INFO not in names:
+        return False
+    try:
+        comments = github.get_all(f"repos/{repo}/issues/{number}/comments?per_page=100")
+    except (github.GitHubError, OSError):
+        return False
+    at = labels.last_result(comments)
+    return at is not None and labels.ANY_MARK.findall(comments[at].get("body") or "") == [labels.NEEDS_INFO_MARK]
 
 
 def changed_since_read(repo, number, issue):

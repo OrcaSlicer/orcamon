@@ -7,9 +7,10 @@ never takes them off.
 Each result comment carries one hidden mark, for OrcaSlicer's auto-close workflow
 (scripts/auto-close-issues.ts there), which goes by the bot's latest result. With CLOSE_MARK, it
 closes an issue labelled bot_cant_reproduce after CLOSE_DAYS, unless someone objects; with
-NEEDS_INFO_MARK, one labelled `Need more information` after NEEDS_INFO_DAYS without a reply;
-RESULT_MARK is any result that closes nothing. The marks, labels and days must change in both places
-together.
+NEEDS_INFO_MARK, one labelled `Need more information` after NEEDS_INFO_DAYS without what the bot asked
+for; RESULT_MARK is any result that closes nothing. The reporter's reply that the gate reacted
+READ_REACTION to brought nothing, so it doesn't keep a waiting issue open: the days count from it. The
+marks, labels, days and reactions must change in both places together.
 """
 
 import re
@@ -42,6 +43,7 @@ RESULT_MARK = "<!-- orcamon:result -->"
 ANY_MARK = re.compile(r"<!-- orcamon:\w+ -->")
 
 # The gate's reaction to a comment: 🚀 on one that starts a run, 👀 on the reporter's reply that starts none.
+# The auto-close workflow reads the 👀.
 RUN_REACTION = "rocket"
 READ_REACTION = "eyes"
 

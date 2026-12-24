@@ -7,7 +7,7 @@ when OrcaSlicer may be working as designed, for a maintainer to judge. One it ca
 gets `bot_cant_reproduce`, and closes after 3 days unless the reporter objects or someone replies. The
 bot says so only when it had the reporter's file or exact steps and tested on the reporter's OS, or when
 a merged fix is in the nightly it tested. In that case it also points the reporter to the latest nightly. When it needs something from the reporter, it asks and adds
-`Need more information`, and the issue closes after 7 days without a reply. One it can't test on its
+`Need more information`, and the issue closes after 7 days unless the reporter replies with it. One it can't test on its
 machines (another OS, a printer) gets `bot_cant_test`. An issue that isn't an app bug (a feature request,
 a question) gets `bot_out_of_scope` and a comment saying why, and stays open for the maintainers.
 

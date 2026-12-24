@@ -205,10 +205,10 @@ it can't be read with the bot's token: a `claude setup-token` login is inference
 | Result | Labels | Comment |
 |---|---|---|
 | Reproduced | adds `bug`, `bot_verified`; also `bot_may_be_intended` when it may work as designed, and no `bug` when a maintainer has said that it does | steps and screenshots; the replay and its recording when the bot's replay fails exactly at its last step |
-| Needs information | adds `Need more information`, removes `bot_cant_reproduce` | what's missing, and that the issue closes in 7 days without a reply |
+| Needs information | adds `Need more information`, removes `bot_cant_reproduce` | what's missing, and that the issue closes in 7 days unless the reporter replies with it |
 | Not reproduced | adds `bot_cant_reproduce`, only when the issue closes on it | what was tried, and that the issue closes in 3 days unless someone objects |
 | Can't test here | adds `bot_cant_test` | which OS or hardware it needs, or that the bug comes and goes, and what was tried here |
-| Responded, and the last verdict stands (a later run only) | none; the last verdict's stay | the answer, or why an objection doesn't change the result |
+| Responded, and the last verdict stands (a later run only) | none; the last verdict's stay | the answer, or why an objection doesn't change the result; on an issue that waits for information, also that it still does and closes in 7 days |
 | Not an app bug (Haiku's gate or Claude) | adds `bot_out_of_scope` | why, in one sentence, and that the issue stays open for the maintainers |
 
 A reproduction counts on Claude's screenshots and account alone; the replay is extra evidence, and a
@@ -254,7 +254,7 @@ goes by the bot's latest result comment, which carries one hidden mark ([labels.
 | Mark | The issue closes | What keeps it open |
 |---|---|---|
 | `<!-- orcamon:not_reproduced -->`, with the label `bot_cant_reproduce` | after 3 days | the reporter's 👎, or anyone's comment |
-| `<!-- orcamon:needs_info -->`, with the label `Need more information` | after 7 days | anyone's comment, or the reporter editing the issue |
+| `<!-- orcamon:needs_info -->`, with the label `Need more information` | after 7 days | the reporter's 👎 or edit of the issue, anyone else's comment, or the reporter's reply, unless the gate found nothing to act on in it |
 | `<!-- orcamon:result -->` | never | |
 
 `publish` leaves the notice out of either closing result when the bot missed something it was given: an
@@ -263,9 +263,15 @@ wouldn't count as a reply because it comes before the bot's comment. A question 
 reproduced (`bot_verified`) doesn't close the issue either. The label `bug` doesn't count for that: the
 issue form sets it on every report.
 
-The reporter's comment keeps the issue open whether or not the gate finds a point in it. When it does, the run
-posts a new result, and the days count from that one. A response that leaves the last verdict standing closes
-nothing.
+On an issue that waits for information, the reporter's reply counts only when it brings something, which the
+gate's reaction tells the workflow ([labels.py](orcamon/labels.py)). After 🚀 a run posts a new result, and the
+days count from that one. 👀 says the gate read the reply and found nothing to act on: it doesn't keep the issue
+open, and the 7 days start again from it, so a reporter who announces the file has a week to send it. A reply
+without a reaction was never judged, and one edited after the 👀 may hold more than the gate read, so both keep the
+issue open. Only the reporter's comments wake the gate, so anyone else's comment keeps the issue open too.
+
+A response that leaves a request for information standing (`answered`) carries that request's mark and notice
+again, so the 7 days count from the response. After any other verdict it closes nothing.
 
 Taking the label off keeps the issue open too. A maintainer's `/bot orcamon` rerun posts a new result,
 which replaces the one before. On an issue that is closed already, the comment has no notice and the
