@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import unittest
 import zipfile
 from unittest import mock
@@ -67,23 +68,23 @@ class GateTest(TempHome):
         with mock.patch.object(github, "permission", return_value=role):
             return gate.decide("issue_comment", payload, "o/r")
 
-    def test_new_issue_asks_haiku(self):
+    def test_new_issue_asks_the_model(self):
         os.environ["ORCAMON_OSES"] = "Linux,Windows"
-        with mock.patch.object(gate, "ask_haiku", return_value=(True, "a crash")):
+        with mock.patch.object(gate, "ask_model", return_value=(True, "a crash")):
             out = gate.decide("issues", {"action": "opened", "issue": self.ISSUE}, "o/r")
         self.assertEqual((out["run"], out["os"], out["post"]), (True, "Windows", None))
-        with mock.patch.object(gate, "ask_haiku", return_value=(False, "a feature request")):
+        with mock.patch.object(gate, "ask_model", return_value=(False, "a feature request")):
             out = gate.decide("issues", {"action": "opened", "issue": self.ISSUE}, "o/r")
         self.assertFalse(out["run"])
         self.assertIn("\n\na feature request.\n\n", out["post"])
 
-    def dispatch(self, gate_box, haiku):
+    def dispatch(self, gate_box, answer):
         payload = {"inputs": {"issue": "7", **({"gate": gate_box} if gate_box is not None else {})}}
         with mock.patch.object(github, "get", return_value=self.ISSUE), \
-                mock.patch.object(gate, "ask_haiku", return_value=haiku) as asked:
+                mock.patch.object(gate, "ask_model", return_value=answer) as asked:
             return gate.decide("workflow_dispatch", payload, "o/r"), asked
 
-    def test_an_actions_page_run_asks_haiku_when_the_box_is_ticked(self):
+    def test_an_actions_page_run_asks_the_model_when_the_box_is_ticked(self):
         out, asked = self.dispatch("true", (False, "a feature request"))
         self.assertEqual((out["run"], out["post"]), (False, None))  # never posts for a maintainer's run
         self.assertIn("a feature request", out["reason"])
@@ -96,12 +97,12 @@ class GateTest(TempHome):
             asked.assert_not_called()
 
     def test_some_issues_are_skipped_without_a_word(self):
-        with mock.patch.object(gate, "ask_haiku") as haiku:
+        with mock.patch.object(gate, "ask_model") as asked:
             for issue in (dict(self.ISSUE, user={"login": "x", "type": "Bot"}), dict(self.ISSUE, locked=True),
                           dict(self.ISSUE, state="closed"), dict(self.ISSUE, pull_request={})):
                 out = gate.decide("issues", {"action": "opened", "issue": issue}, "o/r")
                 self.assertEqual((out["run"], out["post"]), (False, None), out["reason"])
-            haiku.assert_not_called()
+            asked.assert_not_called()
 
     def test_commands(self):
         out = self.comment_event("/bot orcamon try it on Windows", role="write")
@@ -134,7 +135,7 @@ class GateTest(TempHome):
         secret = "ghp_" + "a" * 36
         answer = json.dumps({"structured_output": {"run": False, "reason": f"It has {secret}."}})
         self.assertEqual(gate.parse_answer(answer), (False, ""))
-        with mock.patch.object(gate, "ask_haiku", return_value=(False, "")), \
+        with mock.patch.object(gate, "ask_model", return_value=(False, "")), \
                 mock.patch.object(github, "get", return_value=self.ISSUE):
             new = gate.decide("issues", {"action": "opened", "issue": self.ISSUE}, "o/r")
             page = gate.decide("workflow_dispatch", {"inputs": {"issue": "7", "gate": "true"}}, "o/r")
@@ -142,9 +143,47 @@ class GateTest(TempHome):
         self.assertIn(gate.NO_REASON, new["reason"])
         self.assertIn(gate.NO_REASON, page["reason"])
 
-    def test_haiku_failing_lets_the_issue_run(self):
+    def asked_with(self):
+        """The options of the command that asks the gate's model."""
+        answer = mock.Mock(stdout='{"structured_output": {"run": false, "reason": "A question."}}', returncode=0)
+        with mock.patch("orcamon.tools.claude", return_value="claude"), \
+                mock.patch.object(gate.subprocess, "run", return_value=answer) as called:
+            self.assertEqual(gate.ask_model("a question"), (False, "A question."))
+        cmd = called.call_args.args[0]
+        return {option: cmd[cmd.index(option) + 1] for option in ("--model", "--effort", "--tools")}
+
+    FALLBACK = {"--model": gate.FALLBACK_MODEL, "--effort": common.FALLBACK_EFFORT, "--tools": ""}
+
+    def test_the_gates_model_and_effort_are_settings(self):
+        self.assertEqual(self.asked_with(), self.FALLBACK)
+        os.environ.update(ORCAMON_GATE_MODEL="another-model", ORCAMON_GATE_EFFORT=" High ")
+        self.assertEqual(self.asked_with(), {"--model": "another-model", "--effort": "high", "--tools": ""})
+        for unusable in ("", "  ", "not a model", "--tools"):  # empty: as the action passes a variable that isn't set
+            os.environ.update(ORCAMON_GATE_MODEL=unusable, ORCAMON_GATE_EFFORT="med" if unusable else "")
+            self.assertEqual(self.asked_with(), self.FALLBACK, unusable)
+
+    def test_a_model_that_gives_no_answer_gives_way_to_the_fallback(self):
+        os.environ.update(ORCAMON_GATE_MODEL="no-such-model", ORCAMON_GATE_EFFORT="high")
+        refused = mock.Mock(stdout="", returncode=1)
+        answer = mock.Mock(stdout='{"structured_output": {"run": false, "reason": "A question."}}', returncode=0)
+
+        def ask(*replies):
+            with mock.patch("orcamon.tools.claude", return_value="claude"), \
+                    mock.patch.object(gate.subprocess, "run", side_effect=replies) as called:
+                out = gate.ask_model("a question")
+            return out, [(c.args[0][c.args[0].index("--model") + 1], c.args[0][c.args[0].index("--effort") + 1])
+                         for c in called.call_args_list]
+        fallback = (gate.FALLBACK_MODEL, common.FALLBACK_EFFORT)
+        self.assertEqual(ask(refused, answer), ((False, "A question."), [("no-such-model", "high"), fallback]))
+        (run, reason), asked = ask(refused, refused)  # nobody answers: the issue runs
+        self.assertEqual((run, asked), (True, [("no-such-model", "high"), fallback]))
+        self.assertIn(f"got no answer from {gate.FALLBACK_MODEL}", reason)
+        os.environ.update(ORCAMON_GATE_MODEL="", ORCAMON_GATE_EFFORT="")
+        self.assertEqual(ask(refused)[1], [fallback])  # the fallback is asked once
+
+    def test_a_model_that_cant_be_asked_lets_the_issue_run(self):
         with mock.patch("orcamon.tools.claude", return_value="/nonexistent/claude"):
-            run, reason = gate.ask_haiku("a question")
+            run, reason = gate.ask_model("a question")
         self.assertTrue(run)
         self.assertIn("couldn't ask", reason)
 
@@ -158,9 +197,9 @@ class GateTest(TempHome):
     RESULT = {"id": 50, "body": f"{labels.NEEDS_INFO_MARK}\nPlease attach the project.", "created_at": "2026-12-20T10:10:00Z",
               "user": {"login": "github-actions[bot]", "type": "Bot"}}
 
-    def reply(self, body, *earlier, haiku=(True, "a project file"), login="rep", role="read", now="2026-12-20T12:00:00Z",
+    def reply(self, body, *earlier, answer=(True, "a project file"), login="rep", role="read", now="2026-12-20T12:00:00Z",
               **issue):
-        """decide() for a comment on ISSUE after the earlier ones, and what Haiku was asked (None: nothing)."""
+        """decide() for a comment on ISSUE after the earlier ones, and what the model was asked (None: nothing)."""
         fresh = dict(self.ISSUE, created_at="2026-12-20T10:00:00Z", **issue)
         comment = {"id": 55, "body": body, "user": {"login": login, "type": "User"}, "created_at": now}
         payload = {"action": "created", "issue": self.ISSUE, "comment": comment}
@@ -168,21 +207,21 @@ class GateTest(TempHome):
                 mock.patch.object(github, "get_all", return_value=[*earlier, comment]), \
                 mock.patch.object(github, "permission", return_value=role), \
                 mock.patch.object(common, "utcnow", return_value=common.parse_iso(now)), \
-                mock.patch.object(gate, "ask_haiku", return_value=haiku) as asked:
+                mock.patch.object(gate, "ask_model", return_value=answer) as asked:
             out = gate.decide("issue_comment", payload, "o/r")
         return out, asked.call_args.args[0] if asked.called else None
 
-    def test_the_reporters_reply_asks_haiku(self):
+    def test_the_reporters_reply_asks_the_model(self):
         out, question = self.reply("Here it is: a.3mf", self.RESULT)
         self.assertEqual((out["run"], out["os"], out["react"], out["post"]), (True, "Linux", 55, None))
         self.assertIn("Please attach the project.", question)
         self.assertIn("## By the reporter\n\nHere it is: a.3mf", question)
         self.assertNotRegex(question, r"\{(title|body|result|comments)\}")
-        out, _ = self.reply("Thanks!", self.RESULT, haiku=(False, "only thanks"))
+        out, _ = self.reply("Thanks!", self.RESULT, answer=(False, "only thanks"))
         self.assertEqual((out["run"], out["react"], out["post"]), (False, 55, None))  # seen, and nothing posted
         self.assertIn("only thanks", out["reason"])
 
-    def test_haiku_reads_everything_since_the_latest_result(self):
+    def test_the_model_reads_everything_since_the_latest_result(self):
         older = dict(self.RESULT, id=40, body=f"{labels.RESULT_MARK}\nAn older result.")
         before = {"id": 45, "body": "before it", "user": {"login": "rep", "type": "User"}}
         promise = {"id": 51, "body": "I'll upload it tonight", "user": {"login": "rep", "type": "User"}}
@@ -208,7 +247,7 @@ class GateTest(TempHome):
         self.assertEqual(labels.last_result([self.RESULT, pasted]), 0)
         self.assertIsNone(labels.last_result([pasted]))
 
-    def test_comments_that_ask_haiku_nothing(self):
+    def test_comments_that_ask_model_nothing(self):
         for why, args, more in (("not the reporter", (self.RESULT,), {"login": "someone"}),
                                 ("closed meanwhile", (self.RESULT,), {"state": "closed"}),
                                 ("locked", (self.RESULT,), {"locked": True}),
@@ -234,7 +273,7 @@ class GateTest(TempHome):
             self.outputs()
             with mock.patch.object(github, "get", side_effect=answers.get), \
                     mock.patch.object(github, "get_all", return_value=[self.RESULT, comment]), \
-                    mock.patch.object(gate, "ask_haiku", return_value=(run, reason)), \
+                    mock.patch.object(gate, "ask_model", return_value=(run, reason)), \
                     mock.patch.object(github, "react") as react, mock.patch.object(github, "comment") as posted:
                 self.assertEqual(gate.main([]), 0)
             with open(summary, encoding="utf-8") as f:
@@ -243,7 +282,7 @@ class GateTest(TempHome):
             react.assert_called_once_with("OrcaSlicer/OrcaSlicer", 55, "rocket" if run else "eyes")
             posted.assert_not_called()
 
-    def test_a_reply_edited_while_haiku_read_it_isnt_marked_as_read(self):
+    def test_a_reply_edited_while_the_model_read_it_isnt_marked_as_read(self):
         """The auto-close workflow passes over a reply with 👀, and the edit may have added the file."""
         read = {"id": 55, "body": "Soon", "user": {"login": "rep", "type": "User"}, "updated_at": "2026-12-20T11:00:00Z"}
         edited = dict(read, body="Soon. Edit: a.3mf", updated_at="2026-12-20T11:00:05Z")
@@ -251,7 +290,7 @@ class GateTest(TempHome):
         issue = dict(self.ISSUE, created_at="2026-12-20T10:00:00Z")
 
         def reaction(run, now):
-            """What the gate reacts with when the comment is `now` once Haiku has answered."""
+            """What the gate reacts with when the comment is `now` once the model has answered."""
             def get(path):
                 if path.endswith("/issues/7"):
                     return issue
@@ -261,7 +300,7 @@ class GateTest(TempHome):
             self.outputs()
             with mock.patch.object(github, "get", side_effect=get), \
                     mock.patch.object(github, "get_all", return_value=[self.RESULT, read]), \
-                    mock.patch.object(gate, "ask_haiku", return_value=(run, "x")), \
+                    mock.patch.object(gate, "ask_model", return_value=(run, "x")), \
                     mock.patch.object(github, "react") as react:
                 self.assertEqual(gate.main([]), 0)
             return react.call_args.args[2] if react.called else None
@@ -294,7 +333,7 @@ class GateTest(TempHome):
     def test_main_posts_and_sets_outputs(self):
         self.outputs()
         self.event("issues", {"action": "opened", "issue": self.ISSUE})
-        with mock.patch.object(gate, "ask_haiku", return_value=(False, "a question")), \
+        with mock.patch.object(gate, "ask_model", return_value=(False, "a question")), \
                 mock.patch.object(github, "comment") as comment, \
                 mock.patch.object(labels, "apply") as apply:
             self.assertEqual(gate.main([]), 0)
@@ -572,3 +611,23 @@ class SavedByOrcamonTest(TempHome):
         run = dict(self.RUN, path=".github/workflows/bot.yml")
         self.assertTrue(self.check(self.artifact(head_branch="trunk"), run)[0])
         self.assertFalse(self.check(self.artifact(), run)[0])  # main is not this workflow's branch
+
+
+class SettingsTest(unittest.TestCase):
+    def test_each_model_setting_reaches_the_code_that_reads_it(self):
+        """A repository variable gets there in three steps, and a name misspelt in any of them would go unnoticed:
+        the workflow passes it to an input, the action puts that input into the environment, and the code reads it."""
+        root = common.action_dir()
+
+        def text(*path):
+            with open(os.path.join(root, *path), encoding="utf-8") as f:
+                return f.read()
+        workflow, action = text("caller", "orcamon.yml"), text("action.yml")
+        for name, source in (("ORCAMON_GATE_MODEL", "gate.py"), ("ORCAMON_GATE_EFFORT", "gate.py"),
+                             ("ORCAMON_MODEL", "triage.py"), ("ORCAMON_EFFORT", "triage.py")):
+            passed = re.search(rf"^ +([\w-]+): \${{{{ vars\.{name} }}}}$", workflow, re.M)
+            self.assertIsNotNone(passed, name)
+            self.assertRegex(action, rf"(?m)^  {passed.group(1)}:$")
+            self.assertIn(f"        {name}: ${{{{ inputs.{passed.group(1)} }}}}\n", action)
+            self.assertRegex(text("orcamon", source), rf'common\.(model|effort)\("{name}"')
+

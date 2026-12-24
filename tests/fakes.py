@@ -15,6 +15,9 @@ with open(os.path.join(rdir, "..", "..", "env.log"), "w") as f:
     json.dump(sorted(os.environ), f)
 if os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN", "") not in ("", os.environ.get("FAKE_READ_TOKEN")):
     sys.exit(9)
+if args[args.index("--model") + 1] == os.environ.get("FAKE_NO_SUCH_MODEL"):  # as the API refuses a model
+    print(json.dumps({"type": "result", "is_error": True, "num_turns": 0, "usage": {"output_tokens": 0}}))
+    sys.exit(1)
 resume = "--resume" in args
 sid = args[args.index("--resume" if resume else "--session-id") + 1]
 if resume and os.environ.get("FAKE_RESUME_FAILS"):

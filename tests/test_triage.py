@@ -40,7 +40,7 @@ class TriageTest(TempHome):
         self.assertEqual(self.run_once("4"), 0)
         (args,) = self.args_log()
         self.assertIn("/orcamon 9 .work/4", args)
-        self.assertIn("--model claude-opus-5-6 --effort medium", args)
+        self.assertIn(f"--model {triage.FALLBACK_MODEL} --effort {common.FALLBACK_EFFORT}", args)
         self.assertIn("--strict-mcp-config", args)
         recs = hist.read(hist.path_for(9))
         self.assertEqual([r["type"] for r in recs], ["run_start", "claude", "run_end"])
@@ -106,9 +106,60 @@ class TriageTest(TempHome):
             self.assertEqual(f.read(), "")  # BASH_ENV never reaches publish
 
     def test_model_and_effort(self):
-        os.environ.update(ORCAMON_MODEL="claude-sonnet-5-5", ORCAMON_EFFORT="high")
+        os.environ.update(ORCAMON_MODEL="another-model", ORCAMON_EFFORT="high")
         self.run_once("4")
-        self.assertIn("--model claude-sonnet-5-5 --effort high", self.args_log()[0])
+        self.assertIn("--model another-model --effort high", self.args_log()[0])
+        os.environ.update(ORCAMON_MODEL="not a model", ORCAMON_EFFORT="very high")
+        self.run_once("5")
+        self.assertIn(f"--model {triage.FALLBACK_MODEL} --effort {common.FALLBACK_EFFORT}", self.args_log()[1])
+
+    def test_a_model_claude_does_nothing_with_gives_way_to_the_fallback(self):
+        os.environ.update(ORCAMON_MODEL="no-such-model", ORCAMON_EFFORT="high", FAKE_NO_SUCH_MODEL="no-such-model")
+        self.assertEqual(self.run_once("4"), 0)
+        first, second = self.args_log()
+        self.assertIn("--model no-such-model --effort high", first)
+        self.assertIn(f"--model {triage.FALLBACK_MODEL} --effort {common.FALLBACK_EFFORT}", second)
+        session = lambda args: args.split("--session-id ")[1].split()[0]
+        self.assertNotEqual(session(first), session(second))
+        self.assertEqual(conversation.read_session_id(common.issue_dir(9)), session(second))
+        end = hist.last(hist.read(hist.path_for(9)), "run_end", "4")
+        self.assertEqual((end["status"], end["model"], end["effort"]),
+                         ("not_reproduced", triage.FALLBACK_MODEL, common.FALLBACK_EFFORT))
+        self.assertTrue(triage.usage_line({"model": "no-such-model", "effort": "high"}, end).startswith(
+            f"{triage.FALLBACK_MODEL}, {common.FALLBACK_EFFORT} effort, "))
+
+    def test_the_fallback_gets_a_new_session_when_the_last_cant_be_resumed(self):
+        self.run_once("4")
+        os.environ.update(ORCAMON_MODEL="no-such-model", FAKE_NO_SUCH_MODEL="no-such-model", FAKE_RESUME_FAILS="1")
+        self.run_once("5")
+        refused, not_resumed, new = self.args_log()[1:]
+        old = conversation.read_session_id(common.issue_dir(9))
+        self.assertIn("--model no-such-model", refused)
+        self.assertIn(f"--model {triage.FALLBACK_MODEL}", not_resumed)
+        self.assertIn("--resume ", not_resumed)
+        self.assertIn(f"--session-id {old} ", new)
+        self.assertIn(f"--model {triage.FALLBACK_MODEL}", new)
+        end = hist.last(hist.read(hist.path_for(9)), "run_end", "5")
+        self.assertEqual((end["status"], end["new_session"], end["model"]),
+                         ("not_reproduced", "the last session could not be resumed", triage.FALLBACK_MODEL))
+
+    def test_only_a_run_that_never_started_is_run_again(self):
+        def runs(run_id, **env):
+            os.environ.update(ORCAMON_MODEL="another-model", **env)
+            before = len(self.args_log()) if os.path.exists(os.path.join(common.issue_dir(9), "args.log")) else 0
+            self.run_once(run_id)
+            for name in env:
+                del os.environ[name]
+            return len(self.args_log()) - before
+        self.assertEqual(runs("4", FAKE_NO_RECORD="1"), 1)  # it worked, and left no record
+        with mock.patch.object(triage, "NO_START_S", 0):  # it took its time before it gave up
+            self.assertEqual(runs("5", FAKE_NO_SUCH_MODEL="another-model"), 1)
+        self.assertEqual(runs("6", FAKE_NO_SUCH_MODEL="another-model"), 2)
+        os.environ["FAKE_NO_SUCH_MODEL"] = triage.FALLBACK_MODEL  # the fallback itself is refused: nothing else to try
+        os.environ["ORCAMON_MODEL"] = ""
+        before = len(self.args_log())
+        self.run_once("7")
+        self.assertEqual(len(self.args_log()) - before, 1)
 
     def test_runs_share_one_session(self):
         self.run_once("4")
@@ -161,13 +212,13 @@ class UsageTest(unittest.TestCase):
                                            "cache_read_input_tokens": 1_200_000, "output_tokens": 35_000}},
                                 {"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.42,
                                  "resetsAt": 1797616800})
-        start = {"model": "claude-opus-5-6", "effort": "medium"}
+        start = {"model": "some-model", "effort": "medium"}
         line = triage.usage_line(start, {"usage": {**usage, "run_cost_usd": 1.284}, "duration_s": 182})
-        self.assertTrue(line.startswith("claude-opus-5-6, medium effort, 3 min; estimated cost $1.28; tokens "))
+        self.assertTrue(line.startswith("some-model, medium effort, 3 min; estimated cost $1.28; tokens "))
         self.assertIn("; tokens 1.2M in (1.2M cached), 35k out; limit five_hour: allowed, 42% used, resets ", line)
         self.assertTrue(line.endswith(" UTC"))
         self.assertEqual(triage.usage_line(start, {"usage": triage.usage_of(None, None), "duration_s": 45}),
-                         "claude-opus-5-6, medium effort, 45 s; estimated cost unknown; "
+                         "some-model, medium effort, 45 s; estimated cost unknown; "
                          "tokens 0 in (0 cached), 0 out; no limit reported")
 
     def test_a_resumed_session_takes_off_its_earlier_runs(self):

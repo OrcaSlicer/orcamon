@@ -5,20 +5,24 @@ new, or that a maintainer starts a run on: is it the bot's business? For what th
 call for the bot to act?
 
 - A new issue: skipped quietly when it's a pull request, a bot's, locked or already closed. Otherwise
-  Haiku, with no tools, reads it and says whether it may be an app bug. When it says no, the gate posts
-  Haiku's reason (texts.out_of_scope) and labels the issue bot_out_of_scope, so the reporter knows the
+  the gate's model, with no tools, reads it and says whether it may be an app bug. When it says no, the gate
+  posts the model's reason (texts.out_of_scope) and labels the issue bot_out_of_scope, so the reporter knows the
   bot saw it and why it did nothing; a maintainer who disagrees comments `/bot orcamon`.
 - `/bot orcamon …`: from someone with write access or above (ORCAMON_ALLOW_TRIAGE=1 lets the triage
-  role in too), checked through the API. The gate reacts 🚀; no Haiku.
-- The reporter's comment on an open issue: Haiku reads the bot's last result and everything written since, and
+  role in too), checked through the API. The gate reacts 🚀, and asks no model.
+- The reporter's comment on an open issue: the model reads the bot's last result and everything written since, and
   says whether the reporter brings a point for the bot to act on: an objection with a reason, new information, a
   question. An acknowledgement or a complaint gets no run. The gate reacts 🚀 when a run starts and 👀 when none
-  does (not to a comment edited while Haiku read it), and posts nothing. After a no, the reporter's next comment
+  does (not to a comment edited while the model read it), and posts nothing. After a no, the reporter's next comment
   asks again, about all of them together.
 - workflow_dispatch with an issue number: a maintainer starting a run from the Actions page. With its
-  "Check scope with Haiku first" box ticked (gate: true), Haiku reads the issue as for a new one, and a
-  no ends the run with Haiku's reason in the summary, posting nothing; unticked, the run starts whatever
-  Haiku would say, as after /bot orcamon.
+  "Check scope first" box ticked (gate: true), the model reads the issue as for a new one, and a
+  no ends the run with the model's reason in the summary, posting nothing; unticked, the run starts whatever
+  the model would say, as after /bot orcamon.
+
+The model and its effort level are ORCAMON_GATE_MODEL and ORCAMON_GATE_EFFORT, which the workflow sets from the
+repository's variables of those names. Unset, empty or not usable, they fall back to FALLBACK_MODEL here and to
+common.FALLBACK_EFFORT; a model that gives no answer is replaced by the fallback too.
 
 The OS is the one the maintainer's instructions name ("on Windows"), else one the issue form lists,
 Linux first, among the OSes that have runners (ORCAMON_OSES, default Linux), else the first of those.
@@ -35,10 +39,10 @@ import tempfile
 from . import common, github, labels, texts, tools
 
 BOT_COMMAND = re.compile(r"^\s*/bot\s+orcamon\b", re.I)
-GATE_MODEL = "claude-haiku-5-5"
+FALLBACK_MODEL = "claude-haiku-5-5"  # when ORCAMON_GATE_MODEL names none, or one that gives no answer
 OS_WORDS = {"linux": "Linux", "macos": "macOS", "mac os": "macOS", "osx": "macOS", "os x": "macOS", "mac": "macOS",
             "windows": "Windows", "win": "Windows"}
-NO_REASON = "Haiku gave no reason that can be shown"
+NO_REASON = "the gate's model gave no reason that can be shown"
 FIRST_RESULT_S = 2 * 3600  # by when a new issue has the bot's result, with time to wait for a runner
 SCHEMA = {"type": "object", "properties": {"run": {"type": "boolean"}, "reason": {"type": "string"}},
           "required": ["run", "reason"]}
@@ -81,7 +85,7 @@ def choose_os(listed, requested, available):
     return "Linux" if "Linux" in available else available[0]
 
 
-# ---- Haiku ---------------------------------------------------------------------------------------
+# ---- the gate's model ----------------------------------------------------------------------------
 
 def fill(name, **values):
     """prompts/<name> with each {key} replaced by its value. Values are GitHub text, so a {key} in one stays."""
@@ -135,24 +139,39 @@ def parse_answer(stdout):
     return answer["run"], texts.fit_reason(answer.get("reason"))
 
 
-def ask_haiku(question):
-    """(run, reason) for a prompt. Haiku has no tools, no session and no GitHub token. When it can't answer,
-    the issue runs: the triage decides then."""
-    model = os.environ.get("ORCAMON_GATE_MODEL") or GATE_MODEL
+def model():
+    """(the gate's model, its effort level)"""
+    return common.model("ORCAMON_GATE_MODEL", FALLBACK_MODEL), common.effort("ORCAMON_GATE_EFFORT")
+
+
+def ask_model(question):
+    """(run, reason) for a prompt. A model that gives no answer, as one ORCAMON_GATE_MODEL misnames, is replaced
+    by the fallback. When that can't answer either, the issue runs: the triage decides then."""
+    why = ""
+    for name, effort in dict.fromkeys((model(), (FALLBACK_MODEL, common.FALLBACK_EFFORT))):
+        answer = ask(question, name, effort)
+        if not isinstance(answer, str):
+            return answer
+        why = f"the gate {answer}"
+        common.warn(why)
+    return True, why
+
+
+def ask(question, name, effort):
+    """(run, reason) from the model name for a prompt, or why there is none. The model has no tools, no session
+    and no GitHub token."""
+    common.log(f"asking {name} at {effort} effort")
     with tempfile.TemporaryDirectory() as config:
         env = dict(common.without(os.environ, common.GITHUB_SECRETS), CLAUDE_CONFIG_DIR=config)
-        cmd = [tools.claude(), "-p", question, "--model", model, "--tools", "", "--output-format", "json",
-               "--json-schema", json.dumps(SCHEMA), "--no-session-persistence", "--disable-slash-commands",
-               "--strict-mcp-config"]
+        cmd = [tools.claude(), "-p", question, "--model", name, "--effort", effort, "--tools", "",
+               "--output-format", "json", "--json-schema", json.dumps(SCHEMA), "--no-session-persistence",
+               "--disable-slash-commands", "--strict-mcp-config"]
         try:
             p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=300,
                                stdin=subprocess.DEVNULL, cwd=config)
         except (OSError, subprocess.TimeoutExpired) as e:
-            return True, f"the gate couldn't ask Haiku ({type(e).__name__})"
-    answer = parse_answer(p.stdout)
-    if answer is None:
-        return True, f"the gate got no answer from Haiku (exit {p.returncode})"
-    return answer
+            return f"couldn't ask {name} ({type(e).__name__})"
+    return parse_answer(p.stdout) or f"got no answer from {name} (exit {p.returncode})"
 
 
 # ---- deciding ------------------------------------------------------------------------------------
@@ -168,7 +187,7 @@ def decide_reply(repo, number, comment_id, out):
     if labels.last_result(comments) is None and age > FIRST_RESULT_S:
         out["reason"] = "the reporter's comment: the bot has posted no result on this issue"
         return out
-    run, reason = ask_haiku(reply_prompt(issue, comments, comment_id))
+    run, reason = ask_model(reply_prompt(issue, comments, comment_id))
     read = next((c for c in comments if c.get("id") == comment_id), {})
     out.update(run=run, reason=f"the reporter's comment: {reason or NO_REASON}", react=comment_id,
                read_at=read.get("updated_at"), os=choose_os(issue_oses(issue.get("body")), None, available_oses()))
@@ -177,7 +196,7 @@ def decide_reply(repo, number, comment_id, out):
 
 def reaction(repo, d):
     """The reaction to the comment d["react"], or None for none. READ_REACTION tells the auto-close workflow that
-    the reply brought nothing, so a reply edited since Haiku read it, perhaps to add the file, doesn't get it."""
+    the reply brought nothing, so a reply edited since the model read it, perhaps to add the file, doesn't get it."""
     if d["run"]:
         return labels.RUN_REACTION
     try:
@@ -189,7 +208,7 @@ def reaction(repo, d):
 
 def decide(event_name, payload, repo):
     """{"run": bool, "os": …, "reason": …, "post": text to post or None, "react": comment id or None}, and for
-    the reporter's comment "read_at": when it was last edited, as Haiku read it."""
+    the reporter's comment "read_at": when it was last edited, as the model read it."""
     issue = payload.get("issue") or {}
     out = {"run": False, "os": None, "reason": "", "post": None, "react": None}
     if event_name == "workflow_dispatch":
@@ -203,10 +222,10 @@ def decide(event_name, payload, repo):
         out.update(run="pull_request" not in issue, reason="started from the Actions page",
                    os=choose_os(issue_oses(issue.get("body")), requested_os(instructions), available_oses()))
         if out["run"] and str(inputs.get("gate", "")).lower() == "true":
-            run, reason = ask_haiku(prompt(issue))
+            run, reason = ask_model(prompt(issue))
             if not run:
-                out.update(run=False, reason=f"Haiku: not an app bug ({reason or NO_REASON}); to run it anyway, untick "
-                                             "\"Check scope with Haiku first\"")
+                out.update(run=False, reason=f"not an app bug ({reason or NO_REASON}); to run it anyway, untick "
+                                             "\"Check scope first\"")
         return out
     if event_name == "issues":
         if payload.get("action") != "opened":
@@ -220,7 +239,7 @@ def decide(event_name, payload, repo):
         elif issue.get("state") != "open":
             out["reason"] = "the issue is closed"
         else:
-            run, reason = ask_haiku(prompt(issue))
+            run, reason = ask_model(prompt(issue))
             out.update(run=run, reason=reason or NO_REASON, post=None if run else texts.out_of_scope(reason),
                        os=choose_os(issue_oses(issue.get("body")), None, available_oses()))
         return out
