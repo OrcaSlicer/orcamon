@@ -18,6 +18,7 @@ VERIFIED = "bot_verified"
 CANT_REPRODUCE = "bot_cant_reproduce"
 CANT_TEST = "bot_cant_test"
 OUT_OF_SCOPE = "bot_out_of_scope"
+MAY_BE_INTENDED = "bot_may_be_intended"
 BUG = "bug"
 NEEDS_INFO = "Need more information"
 
@@ -27,6 +28,7 @@ OWN = {
     CANT_REPRODUCE: ("fbca04", "orcamon could not reproduce this on a nightly"),
     CANT_TEST: ("c5def5", "orcamon can't test this on its machines (another OS, or a printer)"),
     OUT_OF_SCOPE: ("ededed", "orcamon found this isn't an app bug it can reproduce"),
+    MAY_BE_INTENDED: ("d4c5f9", "orcamon reproduced this, but it may work as designed"),
 }
 
 # Hidden in the bot's result comments, for the auto-close workflow.
@@ -37,16 +39,18 @@ NEEDS_INFO_DAYS = 7
 RESULT_MARK = "<!-- orcamon:result -->"
 
 
-def for_status(status, closes=False):
+def for_status(status, closes=False, by_design=None):
     """(labels to add, labels to take off) for a run that ends with status. closes: the issue closes on
     the result unless someone objects or answers. bot_cant_reproduce goes only with such a result: the
     auto-close workflow acts on that label, and an earlier comment may still carry CLOSE_MARK. A
     reproduction is labelled whether or not the replay check confirms it: the screenshots and Claude's
-    account are the evidence, and the replay is a bonus."""
+    account are the evidence, and the replay is a bonus. by_design, for a reproduction: "possible" when it may
+    work as designed, "ruled" when a maintainer has said that it does, so the bot doesn't call it a bug."""
     if status == "not_reproduced" and not closes:
         return [], list(OWN)
-    add = {"reproduced": [BUG, VERIFIED], "not_reproduced": [CANT_REPRODUCE], "cannot_test_here": [CANT_TEST],
-           "out_of_scope": [OUT_OF_SCOPE], "needs_info": [NEEDS_INFO]}.get(status, [])
+    reproduced = {"possible": [BUG, VERIFIED, MAY_BE_INTENDED], "ruled": [VERIFIED, MAY_BE_INTENDED]}
+    add = {"reproduced": reproduced.get(by_design, [BUG, VERIFIED]), "not_reproduced": [CANT_REPRODUCE],
+           "cannot_test_here": [CANT_TEST], "out_of_scope": [OUT_OF_SCOPE], "needs_info": [NEEDS_INFO]}.get(status, [])
     if status == "needs_info":  # the bot is asking for more, so the issue mustn't close meanwhile
         return add, [CANT_REPRODUCE]
     if not add:

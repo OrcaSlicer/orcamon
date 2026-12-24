@@ -17,6 +17,7 @@ class ChecksTest(unittest.TestCase):
         self.assertIn("this and (link removed)", out)
         self.assertIn("[the PR](https://github.com/OrcaSlicer/OrcaSlicer/pull/1)", out)
         self.assertIn("a@b.c", out)
+        self.assertIn("`@decorator`", out)
         self.assertEqual(texts.clean_text("see https://evil.example/x."), "see (link removed).")
 
     def test_no_form_of_an_outside_link_stays(self):
@@ -31,6 +32,19 @@ class ChecksTest(unittest.TestCase):
     def test_nobody_is_mentioned_after_a_stray_character(self):
         for before in ("`", "it`s `", "/", "_", "("):
             self.assertEqual(texts.clean_text(before + "@reporter"), before + "@\u200breporter")
+
+    def test_a_presets_name_in_code_can_be_copied(self):
+        for text in ("Select `CR-ABS @K2-all`, then slice.", "| `0.20mm Standard @BBL A1M` | 260 |",
+                     "- ``a ` @b`` and `Generic PLA @System`\n- **`x @y`**"):
+            self.assertEqual(texts.clean_text(text), text)
+        self.assertEqual(texts.clean_text("CR-ABS @K2-all"), "CR-ABS @\u200bK2-all")
+        self.assertEqual(texts.clean_text("`CR-ABS @K2-all` by @reporter"), "`CR-ABS @K2-all` by @\u200breporter")
+
+    def test_what_only_looks_like_code_hides_no_mention(self):
+        for text in ("`a` b ` @reporter", "`` @reporter `", "a `\n`@reporter`", "- `a\n- @reporter`", "\\`@reporter\\`",
+                     '<a title="`">@reporter<a title="`">', "<div>\n`@reporter`\n</div>", "| `a | @reporter` |",
+                     "```\n@reporter\n```"):
+            self.assertIn("@\u200breporter", texts.clean_text(text), text)
 
     def test_the_closing_marks_are_the_bots_alone(self):
         self.assertEqual(texts.clean_text(f"a{labels.CLOSE_MARK}b<!--orcamon:needs_info-->c<!-- replay -->"),

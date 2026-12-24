@@ -1,13 +1,21 @@
-"""The tools a run needs, fetched once per machine: Claude Code, gh, and the OrcaSlicer MCP skill.
+"""The tools a run needs, fetched once per machine: Claude Code, gh, Python libraries, OrcaSlicer's source
+and the OrcaSlicer MCP skill.
 
 - Claude Code: the one installed for the runner's account when there is one (ORCAMON_CLAUDE_VERSION
   pins a version), else installed with Anthropic's official installer. Under a machine-wide lock, so
   runners on one machine never install at once.
 - gh, for Claude's lookups on GitHub: the one on PATH when it is new enough, else a pinned release from
   GitHub, checked against the release's checksums, in the cache.
+- A Python with Pillow and NumPy for Claude's scripts, which measure screenshots and G-code: a virtual
+  environment of the runner's Python, in the cache. Only Claude uses it; orcamon itself needs no library. It is
+  made and tried in the triage step, which has no GitHub token that can write: an earlier run could have
+  changed it.
+- OrcaSlicer's source at the nightly's commit, for Claude to read: the code, the system profiles and the
+  tests, in the cache.
 - The orcaslicer-mcp-skills skill: the repository at ORCAMON_MCP_SKILLS_REF (main), by commit, in the cache.
 """
 
+import hashlib
 import os
 import re
 import shutil
@@ -17,11 +25,13 @@ import tarfile
 import tempfile
 import zipfile
 
-from . import cache, common, github
+from . import builds, cache, common, github
 
 GH_VERSION = "2.108.0"
 GH_MIN = (2, 99)
 MCP_SKILLS_REPO = "OrcaSlicer/orcaslicer-mcp-skills"
+PYTHON_LIBS = {"PIL": "pillow>=11,<14", "numpy": "numpy>=2,<3"}  # by the name a script imports
+SOURCE_FOLDERS = ("src/", "resources/profiles/", "tests/", "tools/", "scripts/", "docs/")
 VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 EXE = ".exe" if sys.platform == "win32" else ""
 
@@ -109,7 +119,9 @@ def gh_asset(version, os_name=None, arch=None):
     return f"gh_{version}_windows_{a}.zip"
 
 
-def _extract(archive, dest):
+def _extract(archive, dest, only=None):
+    """Unpack archive into dest, refusing a path that leaves it. only: the folders to take from a source
+    archive of GitHub's, which holds everything in one folder of its own."""
     if archive.endswith(".zip"):
         with zipfile.ZipFile(archive) as z:
             for name in z.namelist():
@@ -118,13 +130,14 @@ def _extract(archive, dest):
             z.extractall(dest)
     else:
         with tarfile.open(archive) as t:
+            members = [m for m in t.getmembers() if not only or m.name.partition("/")[2].startswith(only)]
             try:
-                t.extractall(dest, filter="data")
+                t.extractall(dest, members, filter="data")
             except TypeError:  # a Python without extraction filters
-                for m in t.getmembers():
+                for m in members:
                     if m.name.startswith("/") or ".." in m.name.split("/") or m.issym() or m.islnk():
                         raise OSError(f"unsafe path in {os.path.basename(archive)}: {m.name}")
-                t.extractall(dest)
+                t.extractall(dest, members)
 
 
 def gh():
@@ -160,6 +173,70 @@ def gh():
             if not EXE:
                 os.chmod(exe, 0o755)
     return exe
+
+
+# ---- Python for Claude's scripts -----------------------------------------------------------------
+
+def python():
+    """The Python Claude's scripts run with: one with PYTHON_LIBS, or orcamon's own when that can't be had.
+    Each runner's Python gets an environment of its own, as it leans on that Python's files."""
+    if os.environ.get("ORCAMON_CLAUDE_PYTHON"):
+        return os.environ["ORCAMON_CLAUDE_PYTHON"]
+    spec = "\n".join([sys.version, sys.base_prefix, *PYTHON_LIBS.values()])
+    name = "python-" + hashlib.sha256(spec.encode()).hexdigest()[:12]
+    folder = cache.path("tools", name)
+    exe = os.path.join(folder, *(("Scripts", "python.exe") if EXE else ("bin", "python")))
+
+    def works():
+        try:
+            return subprocess.run([exe, "-I", "-c", "import " + ", ".join(PYTHON_LIBS)], capture_output=True, timeout=120,
+                                  env=clean_env()).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+    if works():
+        return exe
+    try:
+        with cache.lock(name):
+            if works():
+                return exe
+            common.rmtree(folder)
+            # Wheels only: a source package would run its own build script here.
+            for cmd in ([sys.executable, "-I", "-m", "venv", folder],
+                        [exe, "-I", "-m", "pip", "--isolated", "--no-input", "--disable-pip-version-check", "install",
+                         "--quiet", "--only-binary", ":all:", *PYTHON_LIBS.values()]):
+                p = subprocess.run(cmd, capture_output=True, text=True, timeout=600, env=clean_env())
+                if p.returncode != 0:
+                    raise OSError((p.stderr or p.stdout).strip()[-200:])
+            if works():
+                return exe
+            raise OSError("it can't import them")
+    except (OSError, subprocess.TimeoutExpired) as e:
+        common.log(f"no Python libraries this run: {' '.join(str(e).split())}")
+        return sys.executable
+
+
+# ---- OrcaSlicer's source -------------------------------------------------------------------------
+
+def source(build):
+    """OrcaSlicer's source at the build's commit (SOURCE_FOLDERS of it), or None when it can't be had."""
+    if not re.fullmatch(r"[0-9a-f]{40}", build.commit or ""):
+        return None
+    folder = cache.path("source", build.commit[:12])
+    try:
+        with cache.lock(f"source-{build.commit[:12]}"):
+            if not os.path.isdir(folder):
+                with tempfile.TemporaryDirectory(dir=cache.root()) as tmp:
+                    archive = cache.fetch(f"https://codeload.github.com/{builds.app_repo()}/tar.gz/{build.commit}",
+                                          os.path.join(tmp, "source.tar.gz"), timeout=300)
+                    _extract(archive, os.path.join(tmp, "x"), only=SOURCE_FOLDERS)
+                    (top,) = os.listdir(os.path.join(tmp, "x"))
+                    os.makedirs(os.path.dirname(folder), exist_ok=True)
+                    shutil.move(os.path.join(tmp, "x", top), folder)
+    except (OSError, ValueError, tarfile.TarError) as e:
+        common.log(f"no source this run: {' '.join(str(e).split())[:200]}")
+        return None
+    cache.touch(folder)
+    return folder
 
 
 # ---- the OrcaSlicer MCP skill --------------------------------------------------------------------

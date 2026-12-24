@@ -1,7 +1,8 @@
 """The machine's cache, shared by every runner on it: builds, tools and downloads, each fetched once.
 
     <cache>/builds/<date>-<commit>/        a nightly, unpacked (builds.py)
-    <cache>/tools/                         gh, at a pinned version
+    <cache>/tools/                         gh, at a pinned version; the Python for Claude's scripts
+    <cache>/source/<commit>/               OrcaSlicer's source at a nightly's commit
     <cache>/downloads/<hash of url>/       issue attachments, as uploaded
     <cache>/skills/                        the orcaslicer-mcp-skills skill, by commit
     <cache>/locks/                         one lock file per thing being fetched

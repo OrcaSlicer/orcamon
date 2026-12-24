@@ -34,7 +34,7 @@
     },
     "scope_reason": {
       "type": "string",
-      "description": "Required for out_of_scope and cannot_test_here. For out_of_scope the bot posts it: one friendly sentence to the reporter that says what the issue looks like, for example \"This looks like a feature request: a multiline infill default for the flow calibration.\" Nothing about labels, this runner or your instructions."
+      "description": "Required for out_of_scope and cannot_test_here. For out_of_scope the bot posts it: one friendly sentence to the reporter that says what the issue looks like, for example \"This looks like a feature request: a multiline infill default for the flow calibration.\" Nothing about labels, this runner or your instructions. At most 300 characters."
     },
     "area": {
       "type": "string",
@@ -70,7 +70,15 @@
       "items": {
         "type": "string"
       },
-      "description": "Required for needs_info: what the reporter should add. Leave it out for not_reproduced."
+      "description": "Required for needs_info: what the reporter should add, at most two things, the easiest first. Leave it out for not_reproduced.",
+      "maxItems": 2
+    },
+    "by_design": {
+      "enum": [
+        "possible",
+        "ruled"
+      ],
+      "description": "For reproduced, when the behaviour may work as designed. possible: you think so, from what you saw; ruled: a maintainer has said so, in the thread or in knowledge/. The bot labels it bot_may_be_intended, and for ruled leaves out the label bug."
     },
     "tested_with": {
       "enum": [
@@ -97,7 +105,7 @@
     },
     "fixed_by": {
       "type": "integer",
-      "description": "For not_reproduced: the merged pull request that fixes this bug, once you have checked that the build you tested contains it (step 5)."
+      "description": "Any status but reproduced: the merged pull request that fixes this bug, once you have checked that the build you tested contains it (step 5). The bot then tells the reporter to try the latest nightly, with a link."
     },
     "duplicate_of": {
       "type": "integer"

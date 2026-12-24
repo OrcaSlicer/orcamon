@@ -84,7 +84,7 @@ def try_run(argv):
             return rc
         triage_env = common.without(base, common.GITHUB_SECRETS)
         triage_env.update(CLAUDE_CODE_OAUTH_TOKEN=claude_token, ORCAMON_BUILD=out["build"],
-                          ORCAMON_CLAUDE_BIN=out["claude"])
+                          ORCAMON_CLAUDE_BIN=out["claude"], ORCAMON_SOURCE=out.get("source", ""))
         run_step("triage", triage_env)
         rc, _ = run_step("publish", dict(base, ORCAMON_BUILD=out["build"], ORCAMON_REQUESTS=out.get("requests", ""),
                                          ORCAMON_ACTION_DIGEST=out["digest"]))

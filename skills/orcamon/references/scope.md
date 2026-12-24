@@ -16,7 +16,7 @@ not from the template or labels alone: reporters pick the wrong template often.
 | OrcaSlicer mishandling a file another program made (a Bambu Studio or Qidi Studio 3MF) | Bugs in another program: Bambu Studio, PrusaSlicer, Creality Print, Anycubic Slicer Next and other forks (the version or the window in the screenshots tells) |
 
 Not out of scope, but maybe not testable here (step 4 decides): bugs only on macOS or Windows, and
-bugs that need a printer or a printer connection (`cannot_test_here`).
+bugs in what a real printer does (`cannot_test_here`).
 
 Duplicates: the dedupe bot may list candidates. A duplicate is still an app bug: continue, and mention
 the candidate in your report if your reproduction matches it.

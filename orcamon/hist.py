@@ -24,11 +24,12 @@ import os
 import re
 import sys
 
-from . import builds, cache, common, github
+from . import builds, cache, common, github, texts
 
 RESERVED = {"trigger", "fetch", "run_start", "guard", "verify", "run_end", "published"}
 MAX_LINE = 100_000
 MAX_COMMENT = 60_000
+MAY_BE_INTENDED = re.compile(r"\bmay be (?:intended|intentional|by design)\b", re.I)
 
 
 def path_for(issue):
@@ -130,6 +131,8 @@ def _value_problems(key, value, spec):
         return [f"{key} must be a{'n' if kind[0] in 'aeiou' else ''} {kind}"]
     if kind == "number" and not spec.get("minimum", value) <= value <= spec.get("maximum", value):
         return [f"{key} must be between {spec.get('minimum')} and {spec.get('maximum')}"]
+    if kind == "array" and len(value) > spec.get("maxItems", len(value)):
+        return [f"{key} may hold at most {spec['maxItems']}, not {len(value)}: keep what matters most"]
     if kind == "array" and "items" in spec:
         return [p for i, item in enumerate(value) for p in _value_problems(f"{key}[{i}]", item, spec["items"])]
     return []
@@ -184,6 +187,17 @@ def claude_record_problems(record):
     status = record.get("status")
     if status in ("out_of_scope", "cannot_test_here") and not record.get("scope_reason"):
         problems.append(f"a {status} record needs a scope_reason")
+    reason = str(record.get("scope_reason") or "")
+    if status == "out_of_scope" and len(reason) > texts.MAX_REASON:
+        problems.append(f"scope_reason is {len(reason)} characters long, and the bot posts at most "
+                        f"{texts.MAX_REASON}: shorten it")
+    if status == "reproduced":
+        if record.get("fixed_by"):
+            problems.append("the bug showed on this build, so a pull request it contains didn't fix it: leave "
+                            "fixed_by out")
+        if not record.get("by_design") and MAY_BE_INTENDED.search(str(record.get("comment") or "")):
+            problems.append("the comment says the behaviour may be intended: set by_design (possible, or ruled when a "
+                            "maintainer has said so)")
     if status not in ("out_of_scope", "error", None):
         if not record.get("summary"):
             problems.append(f"a {status} record needs a summary")

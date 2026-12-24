@@ -23,16 +23,28 @@ class PublishTextTest(unittest.TestCase):
 
     def test_labels_for_each_status(self):
         self.assertEqual(labels.for_status("reproduced"),
-                         (["bug", "bot_verified"], ["bot_cant_reproduce", "bot_cant_test", "bot_out_of_scope"]))
+                         (["bug", "bot_verified"],
+                          ["bot_cant_reproduce", "bot_cant_test", "bot_out_of_scope", "bot_may_be_intended"]))
         self.assertEqual(labels.for_status("not_reproduced", closes=True),
-                         (["bot_cant_reproduce"], ["bot_verified", "bot_cant_test", "bot_out_of_scope"]))
+                         (["bot_cant_reproduce"],
+                          ["bot_verified", "bot_cant_test", "bot_out_of_scope", "bot_may_be_intended"]))
         self.assertEqual(labels.for_status("cannot_test_here"),
-                         (["bot_cant_test"], ["bot_verified", "bot_cant_reproduce", "bot_out_of_scope"]))
+                         (["bot_cant_test"],
+                          ["bot_verified", "bot_cant_reproduce", "bot_out_of_scope", "bot_may_be_intended"]))
         self.assertEqual(labels.for_status("out_of_scope"),
-                         (["bot_out_of_scope"], ["bot_verified", "bot_cant_reproduce", "bot_cant_test"]))
+                         (["bot_out_of_scope"],
+                          ["bot_verified", "bot_cant_reproduce", "bot_cant_test", "bot_may_be_intended"]))
         # Asking for more must not leave the issue to be auto-closed meanwhile.
         self.assertEqual(labels.for_status("needs_info", closes=True), (["Need more information"], ["bot_cant_reproduce"]))
         self.assertEqual(labels.for_status("error"), ([], []))
+
+    def test_a_bug_that_may_be_intended_says_so(self):
+        add, remove = labels.for_status("reproduced", by_design="possible")
+        self.assertEqual(add, ["bug", "bot_verified", "bot_may_be_intended"])
+        self.assertNotIn("bot_may_be_intended", remove)
+        # A maintainer has said it is by design, so the bot doesn't call it a bug.
+        self.assertEqual(labels.for_status("reproduced", by_design="ruled")[0], ["bot_verified", "bot_may_be_intended"])
+        self.assertEqual(labels.for_status("needs_info", by_design="ruled")[0], ["Need more information"])
 
     def test_a_result_that_keeps_the_issue_open_takes_the_closing_label_off(self):
         # An earlier comment may carry the closing mark, and the auto-close workflow acts on the label.
@@ -156,6 +168,19 @@ class ComposeTest(TempHome):
             self.assertNotIn("closed automatically", body)
 
 
+    def test_a_confirmed_fix_points_to_the_nightly(self):
+        body, _ = publish.compose({"status": "needs_info", "comment": "### 🤖 orcamon\n\nHi."}, {}, self.edir, self.idir,
+                                  "7", None, closes=True, fix=18201)
+        line = ("**This should be fixed in the [latest nightly build](https://github.com/OrcaSlicer/OrcaSlicer/releases/"
+                "tag/nightly-builds)** by #18201. Please try it and tell us if it still happens.")
+        self.assertIn(line, body)
+        self.assertLess(body.index(line), body.index("closed automatically"))
+        self.assertEqual(texts.clean_text(line), line)
+
+    def test_the_link_to_the_runs_files_leaves_out_the_attempt(self):
+        self.assertIn("/actions/runs/123#artifacts)", publish.artifacts_link("o/r", "123-2"))
+
+
 class WillCloseTest(TempHome):
     HERE, OTHER = common.this_os(), next(o for o in common.OSES if o != common.this_os())
     BUILD = "20261221-1651-abcdef1"
@@ -225,6 +250,17 @@ class WillCloseTest(TempHome):
         self.assertFalse(self.closes(elsewhere, merged=True, build="v2.6.0"))
         self.assertFalse(self.closes(dict(elsewhere, intermittent=True), merged=True))
         self.assertTrue(self.closes(self.not_reproduced(fixed_by=5), merged=False))  # settled without the fix
+
+    def test_only_a_fix_in_the_tested_build_is_told_to_the_reporter(self):
+        def fix(merged=True, build=self.BUILD, **record):
+            with mock.patch.object(github, "merged_into", return_value=merged):
+                return publish.confirmed_fix({"status": "needs_info", "fixed_by": 5, **record}, "o/r", build)
+        self.assertEqual(fix(), 5)
+        self.assertEqual(fix(status="cannot_test_here"), 5)
+        self.assertIsNone(fix(merged=False))
+        self.assertIsNone(fix(build="v2.6.0"))  # no nightly was tested
+        self.assertIsNone(fix(status="reproduced"))  # it showed on that build
+        self.assertIsNone(fix(fixed_by="5"))
 
     def test_a_record_without_the_facts_closes_nothing(self):
         self.assertFalse(self.closes({"status": "not_reproduced", "fixed_by": 5}, merged=True))
@@ -413,10 +449,10 @@ class PublishMainTest(TempHome):
     def post(self, body, files, attach, token="a-persons-token"):
         """(the comment posted, whether it has all its files, the upload mock) with attach as GitHub's storage."""
         os.environ["ORCAMON_UPLOAD_TOKEN"] = token
-        with mock.patch.object(github, "get", return_value={"id": 5}), \
+        with mock.patch.object(github, "get", return_value={"id": 5}), mock.patch.object(publish, "UPLOAD_PAUSE_S", 0), \
                 mock.patch.object(github, "attach", side_effect=attach) as up, \
                 mock.patch.object(github, "comment", return_value={"html_url": "u"}) as comment:
-            url, complete = publish.post_comment("o/r", 42, body, files)
+            url, complete = publish.post_comment("o/r", 42, body, files, "7")
         self.assertEqual(url, "u")
         return comment.call_args[0][2], complete, up
 
@@ -440,12 +476,40 @@ class PublishMainTest(TempHome):
             if path.endswith(".mp4"):
                 raise github.GitHubError(422, "too large")
             return self.stored(repo_id, path, content_type, auth)
-        body, complete, _ = self.post("![s](./7-s.png)\n\n" + publish.RECORDING + "\n", ["/x/7-s.png", "/x/7-repro.mp4"],
-                                      attach)
+        body, complete, up = self.post("![s](./7-s.png)\n\n" + publish.RECORDING + "\n", ["/x/7-s.png", "/x/7-repro.mp4"],
+                                       attach)
         self.assertFalse(complete)
+        self.assertEqual(up.call_count, 2)  # GitHub's answer won't change
         self.assertIn("assets/7-s-png)", body)
         self.assertNotIn("Recording", body)
         self.assertIn("Some of the bot's screenshots and recordings could not be attached", body)
+
+    def test_a_passing_failure_gets_a_second_try(self):
+        for error in (github.GitHubError(502, "<!DOCTYPE html>"), TimeoutError("timed out")):
+            answers = [error, "https://github.com/user-attachments/assets/s"]
+            body, complete, up = self.post("![s](./7-s.png)\n", ["/x/7-s.png"], answers)
+            self.assertTrue(complete)
+            self.assertIn("(https://github.com/user-attachments/assets/s)", body)
+            self.assertEqual(up.call_count, 2)
+        # One file that keeps failing doesn't cost the others.
+        answers = [TimeoutError(), TimeoutError(), "https://github.com/user-attachments/assets/t"]
+        body, complete, up = self.post("![s](./7-s.png)\n![t](./7-t.png)\n", ["/x/7-s.png", "/x/7-t.png"], answers)
+        self.assertFalse(complete)
+        self.assertIn("assets/t)", body)
+
+    def test_no_second_try_once_the_uploads_have_taken_too_long(self):
+        with mock.patch.object(publish, "UPLOAD_BUDGET_S", -1):
+            self.assertEqual(self.post("x", ["/x/7-s.png"], github.GitHubError(502, "x"))[2].call_count, 1)
+
+    def test_a_file_that_cant_be_attached_is_kept_with_the_run(self):
+        shot = self.write(os.path.join(common.evidence_dir(42), "7-s.png"), "png")
+        body, complete, _ = self.post("### hi\n\n![s](./7-s.png)\n", [shot], github.GitHubError(502, "x"))
+        self.assertFalse(complete)
+        self.assertIn("could not be attached this time; they are in [this run's artifacts](https://github.com/o/r/actions/"
+                      "runs/7#artifacts) (GitHub asks you to sign in).", body)
+        self.assertEqual(os.listdir(self.read_outputs()["unattached"]), ["7-s.png"])
+        self.post("### hi\n\n![s](./7-s.png)\n", [shot], self.stored)
+        self.assertEqual(self.read_outputs()["unattached"], "")
 
     def test_the_text_is_posted_when_nothing_can_be_uploaded(self):
         for token, attach in (("", self.stored), ("a-persons-token", github.GitHubError(404, "Not Found")),
@@ -502,14 +566,24 @@ class VerifyRunTest(TempHome):
                    json.dumps({"steps": [{"tool": "app_wait"}, {"tool": "app_state", "expect": {"/tab": {"eq": "x"}}}]}))
         build = builds.Build(make_build(self.cache))
         harness = self.write(os.path.join(self.tmp, "orca_mcp.py"), FAKE_HARNESS)
-        with mock.patch.object(app, "HARNESS", harness), mock.patch.object(verify, "time") as clock:
+        launch = app.launch
+
+        def launched(build, datadir, env):
+            self.datadir = datadir
+            return launch(build, datadir, env)
+        with mock.patch.object(app, "HARNESS", harness), mock.patch.object(verify, "time") as clock, \
+                mock.patch.object(app, "launch", side_effect=launched):
             self.sleep = clock.sleep
-            return verify.run(rdir, build, "9")
+            return dict(verify.run(rdir, build, "9"), datadir=self.datadir)
 
     def test_the_recording_is_encoded_before_the_app_stops(self):
         out = self.verify()
         self.assertEqual((out["outcome"], out["verified"], out["failed_step"]), ("verified", True, 2))
         self.assertEqual(out["video"], "repro.mp4")
+        # OrcaSlicer's pop-ups show its folder, and the video is public.
+        self.assertNotIn(self.tmp, out["datadir"])
+        self.assertFalse(os.path.exists(os.path.dirname(out["datadir"])))
+        self.assertTrue(os.path.isdir(os.path.join(common.run_dir(3, "9"), "orca", "verify-datadir")))  # with its log
         # The video opens on the app before the replay and stays on it after.
         self.assertEqual([c.args[0] for c in self.sleep.call_args_list], [verify.LEAD_S, verify.HOLD_S])
 
@@ -518,6 +592,13 @@ class VerifyRunTest(TempHome):
         with mock.patch.object(verify, "ENCODE_TIMEOUT_S", 1):
             out = self.verify()
         self.assertEqual((out["outcome"], out["verified"], out["video"]), ("verified", True, None))
+
+    def test_a_recording_that_shows_a_path_of_this_machine_isnt_kept(self):
+        os.environ["FAKE_NOTIFICATION"] = f"Exported successfully\n{self.home}/3/.work/9/x.gcode"
+        out = self.verify()
+        self.assertEqual((out["verified"], out["video"], out["screenshot"]), (True, None, None))
+        os.environ["FAKE_NOTIFICATION"] = "Exported successfully\n/tmp/orcaslicer-x/data/check.gcode"
+        self.assertEqual(self.verify()["video"], "repro.mp4")
 
     def test_a_video_claude_left_is_not_the_recording(self):
         os.environ["FAKE_ENCODE_HANGS"] = "1"

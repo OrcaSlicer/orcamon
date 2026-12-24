@@ -23,7 +23,7 @@ import sys
 import time
 import uuid
 
-from . import app, builds, common, conversation, gate, hist, procs, verify
+from . import app, builds, common, conversation, gate, hist, procs, tools, verify
 
 MODEL, EFFORT = "claude-opus-5-6", "medium"
 START_OVER = re.compile(r"\b(?:start (?:over|afresh|from scratch)|new session|fresh session)\b", re.I)
@@ -79,8 +79,14 @@ def claude_env(issue, run, rdir, build):
     env.update(ORCAMON_ISSUE=str(issue), ORCAMON_RUN_ID=str(run), ORCAMON_RUN_DIR=rdir, ORCAMON_MARK=str(run),
                ORCAMON_BUILD=build.name, ORCAMON_HOME=common.home(), CLAUDE_CONFIG_DIR=common.claude_dir(),
                ORCA_MCP_SESSION=os.path.join(rdir, "orca", "session.json"), ORCAMON_OS=common.this_os(),
-               ORCAMON_PYTHON=sys.executable, PYTHONUTF8="1",  # Claude's own scripts read and write UTF-8 too
+               ORCAMON_PYTHON=tools.python(),
+               PYTHONUTF8="1",  # Claude's own scripts read and write UTF-8 too
                PATH=os.pathsep.join([common.bin_dir()] + gh_dirs + [env.get("PATH", "")]))
+    # Claude Code runs commands in the account's own shell. One shell on every runner, bash as on Windows, so
+    # a command that works on one works on all: zsh refuses `gh api …?ref=x` without quotes, for one.
+    bash = shutil.which("bash") if common.this_os() != "Windows" else None
+    if bash:
+        env["CLAUDE_CODE_SHELL"] = bash
     return env
 
 
@@ -276,7 +282,6 @@ def main(argv=None):
         common.die("triage must not see a GitHub token: Claude reads untrusted issue text")
     claude = os.environ.get("ORCAMON_CLAUDE_BIN") or os.environ.get("ORCAMON_CLAUDE")
     if not claude:
-        from . import tools
         claude = tools.claude()
     build = builds.get(os.environ.get("ORCAMON_BUILD"))
     idir, rdir, edir = common.issue_dir(number), common.run_dir(number, run), common.evidence_dir(number)

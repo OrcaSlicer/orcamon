@@ -3,6 +3,10 @@
 The replay ends with an expect that asserts the correct behaviour, so on a build with the bug it must
 fail exactly there, with an expect reason. That, and only that, is "verified". The run is recorded
 (H.264 MP4, captions on) for the report.
+
+The recording is public, and OrcaSlicer's pop-ups show full paths ("Exported successfully"). So the app's
+data folder, where a replay exports to, is in a folder whose path names neither the machine's account nor
+the runner, and a recording that shows such a path all the same is not kept.
 """
 
 import json
@@ -10,6 +14,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from . import app, common, guard
@@ -50,6 +55,22 @@ def _json_prefix(text):
         return None
 
 
+def neutral_folder():
+    """A new folder for the check's app, with a path that says nothing about this machine. The system's own
+    temporary folder won't do: on Windows it is in the account's profile."""
+    base = os.environ.get("ProgramData") or "C:\\ProgramData" if common.this_os() == "Windows" else "/tmp"
+    return tempfile.mkdtemp(prefix="orcaslicer-", dir=base)
+
+
+def shows_machine_path(env):
+    """Whether one of OrcaSlicer's pop-ups shows a path in this run's folder or the account's."""
+    _, stdout, _ = _harness(["call", "app_state", "{}"], env, 60)
+    notes = (_json_prefix(stdout) or {}).get("notifications") or []
+    text = "\n".join(str(n.get("text")) for n in notes if isinstance(n, dict))
+    own = (common.home(), os.path.realpath(common.home()), os.path.expanduser("~"))
+    return any(len(p) > 1 and p in text for p in own)
+
+
 def finish_recording(env):
     """Stop the recording and wait for its MP4. recording_stop replies while the MP4 is still being encoded, as
     a job under "encode", and stopping OrcaSlicer would cut that short."""
@@ -76,14 +97,16 @@ def run(rdir, build, mark):
         out.update(outcome="refused", detail=f"the guard refused the replay ({reason})")
         return out
     orca = os.path.join(rdir, "orca")
-    datadir = os.path.join(orca, "verify-datadir")
-    shutil.rmtree(datadir, ignore_errors=True)
+    neutral, kept = neutral_folder(), os.path.join(orca, "verify-datadir")
+    datadir = os.path.join(neutral, "data")
     os.makedirs(datadir)
+    os.makedirs(orca, exist_ok=True)
     env = dict(app.app_env(os.path.join(orca, "verify-session.json")), ORCAMON_MARK=mark)
     video = os.path.join(rdir, "repro.mp4")
     for path in (video, os.path.join(rdir, "verify-final.png")):  # only this check's own, never one Claude left
         if os.path.lexists(path):
             os.unlink(path)
+    path_shown = False
     try:
         p = app.launch(build, datadir, env)
         if p.returncode != 0:
@@ -99,6 +122,7 @@ def run(rdir, build, mark):
         outcome, detail = classify(replay, result)
         out.update(outcome=outcome, detail=detail, verified=outcome == "verified",
                    failed_step=(result or {}).get("failed_step"), steps=len(replay.get("steps") or []))
+        path_shown = shows_machine_path(env)
         time.sleep(HOLD_S)
         finish_recording(env)
         _harness(["screenshot", os.path.join(rdir, "verify-final.png"), "--target", "main"], env, 60)
@@ -113,6 +137,14 @@ def run(rdir, build, mark):
             _harness(["stop"], env, 90)
         except subprocess.TimeoutExpired:
             pass
+        shutil.rmtree(kept, ignore_errors=True)
+        shutil.move(datadir, kept)  # its log is evidence
+        shutil.rmtree(neutral, ignore_errors=True)
+        if path_shown:
+            common.log("verify: the recording shows a path of this machine, so it isn't kept")
+            for name in ("repro.mp4", "verify-final.png"):
+                if os.path.exists(os.path.join(rdir, name)):
+                    os.unlink(os.path.join(rdir, name))
         out["video"] = "repro.mp4" if os.path.isfile(video) else None
         out["screenshot"] = "verify-final.png" if os.path.isfile(os.path.join(rdir, "verify-final.png")) else None
     return out

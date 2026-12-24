@@ -96,6 +96,7 @@ runs:
         ORCAMON_ISSUE: ${{ steps.prepare.outputs.issue }}
         ORCAMON_BUILD: ${{ steps.prepare.outputs.build }}
         ORCAMON_CLAUDE_BIN: ${{ steps.prepare.outputs.claude }}
+        ORCAMON_SOURCE: ${{ steps.prepare.outputs.source }}
         ORCAMON_OSES: ${{ inputs.oses }}
         ORCAMON_MODEL: ${{ inputs.model }}
         ORCAMON_EFFORT: ${{ inputs.effort }}
@@ -139,6 +140,15 @@ runs:
       with:
         path: ${{ steps.publish.outputs.replay_inputs }}
         archive: false
+        if-no-files-found: ignore
+
+    # Screenshots and recordings GitHub's attachment storage failed to take. The comment links to the run.
+    - name: Keep the files that couldn't be attached
+      if: always() && inputs.job == 'work' && steps.publish.outputs.unattached != ''
+      uses: actions/upload-artifact@v7
+      with:
+        name: orcamon-files-${{ steps.prepare.outputs.issue }}-${{ github.run_id }}-${{ github.run_attempt }}
+        path: ${{ steps.publish.outputs.unattached }}
         if-no-files-found: ignore
 
     # One unzipped file, which opens in the browser: the summary links to it.

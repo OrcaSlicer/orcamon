@@ -11,6 +11,8 @@ most. The retrospective (`/orcamon-retro`) maintains it; maintainers teach it wi
 - `limits.md`: what a run can't reproduce on its runner, and how to say so.
 - `recipes/`: replay snippets that worked, one file per recipe.
   - `recipes/gcode-check.md`: check the exported G-code inside a replay.
+  - `recipes/printer-host.md`: uploads, the send dialog and the Device tab without a printer, with the
+    stand-in printer in `recipes/fake_printer.py`.
 
 ## Top rules
 

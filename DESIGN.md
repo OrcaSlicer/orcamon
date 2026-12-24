@@ -43,9 +43,9 @@ Four steps, each with only the token it needs:
 
 | Step | Tokens | Does |
 |---|---|---|
-| `prepare` | GitHub | Restores the issue's conversation, gathers the requests, fetches the thread and its attachments, and gets the tools and the nightly. Writes Claude's config. Its outputs are the requests, the build, gh's path, and the digest of the action's files |
+| `prepare` | GitHub | Restores the issue's conversation, gathers the requests, fetches the thread and its attachments, and gets the tools and the nightly with its source. Writes Claude's config. Its outputs are the requests, the build, the paths of gh and the source, and the digest of the action's files |
 | `triage` | Claude | Refuses to start if a GitHub token is in its environment. Runs Claude (Opus, medium effort) on the `/orcamon` skill, with its own `CLAUDE_CONFIG_DIR`. Then ends what Claude started, replays a claimed reproduction in a fresh app (the verification), and empties the step's `GITHUB_ENV`/`GITHUB_PATH`/`GITHUB_OUTPUT` files |
-| `publish` | GitHub | Checks the action's files against prepare's digest. Checks Claude's record and cleans its text, uploads its screenshots and recording and posts it (without them when they can't be uploaded), sets labels and reacts. Packs the conversation, and writes the job summary and a dry run's preview. Runs with `-I -B` and a fresh bytecode folder |
+| `publish` | GitHub | Checks the action's files against prepare's digest. Checks Claude's record and cleans its text, uploads its screenshots and recording (twice if need be) and posts it (without those that can't be uploaded, which stay with the run as an artifact), sets labels and reacts. Packs the conversation, and writes the job summary and a dry run's preview. Runs with `-I -B` and a fresh bytecode folder |
 | `summary` | none | Checks the action's files like publish, and puts publish's summary on the run's page with the links to the artifacts uploaded since |
 
 After `publish`, the action uploads the conversation as the artifact `orcamon-conversation-<N>`. In a
@@ -107,6 +107,8 @@ Every runner on a machine shares `ORCAMON_CACHE` ([cache.py](orcamon/cache.py)):
 builds/<yyyymmdd-hhmm-commit>/   a nightly, unpacked; build.json, written last, marks it complete
 builds/latest-<OS>-<arch>.json   the newest nightly here (a file, as symlinks need rights on Windows)
 tools/gh-<version>/              gh, checked against its release's checksums
+tools/python-<hash>/             a virtual environment with Pillow and NumPy, for Claude's scripts
+source/<commit>/                 OrcaSlicer's code, system profiles and tests at a nightly's commit, to read
 skills/orcaslicer-mcp-skills-<sha>/
 downloads/<url hash>/            issue attachments, by URL
 locks/                           one lock file per thing being fetched
@@ -118,7 +120,7 @@ try/                             `main.py try`'s run folder and conversations
   then reuse.
 - **Atomic writes:** downloads go to a temporary name, are checked (size, sha256), then renamed. A
   build is unpacked into a temporary folder, then renamed into place.
-- **Cleanup:** builds unused for 7 days are removed, but never the newest nightly. A removal takes the
+- **Cleanup:** builds and sources unused for 7 days are removed, but never the newest nightly. A removal takes the
   build's lock first.
 - **Not in the cache:** each run's own files (its datadir, MCP session, Claude config, conversation)
   live in `RUNNER_TEMP`, which the runner empties after each job.
@@ -154,6 +156,16 @@ Claude's settings ([claude/settings.json](claude/settings.json)) allow its tools
 deny its own history file and credentials. They also hook the guard, which refuses projects and
 presets that carry a post-processing script, before any MCP call.
 
+Claude's commands run in bash on every OS, whatever shell the runner's account has, so that a command that
+works on one runner works on all.
+
+## The recording
+
+After Claude ends, `verify` runs its replay in a fresh app and records it. The recording is public, and
+OrcaSlicer's pop-ups show full paths, so that app's data folder is in a new folder under `/tmp` (on Windows,
+under `ProgramData`) instead of the run's own, whose path has the runner's folder and the account's name. If a
+pop-up shows a path in the run's folder or the account's all the same, the recording isn't kept.
+
 ## Usage and limits
 
 Each run logs one public line, which its summary page shows too: the model and its effort level, the run
@@ -176,7 +188,7 @@ it can't be read with the bot's token: a `claude setup-token` login is inference
 
 | Result | Labels | Comment |
 |---|---|---|
-| Reproduced | adds `bug`, `bot_verified` | steps and screenshots; the replay and its recording when the bot's replay fails exactly at its last step |
+| Reproduced | adds `bug`, `bot_verified`; also `bot_may_be_intended` when it may work as designed, and no `bug` when a maintainer has said that it does | steps and screenshots; the replay and its recording when the bot's replay fails exactly at its last step |
 | Needs information | adds `Need more information`, removes `bot_cant_reproduce` | what's missing, and that the issue closes in 7 days without a reply |
 | Not reproduced | adds `bot_cant_reproduce`, only when the issue closes on it | what was tried, and that the issue closes in 3 days unless someone objects |
 | Can't test here | adds `bot_cant_test` | which OS or hardware it needs, or that the bug comes and goes, and what was tried here |
@@ -186,6 +198,12 @@ A reproduction counts on Claude's screenshots and account alone; the replay is e
 replay that doesn't show the bug isn't posted. The `bot_` labels show the latest run's verdict, so
 each run takes the others off. The bot never removes `bug` or `Need more information`: they are the
 maintainers' labels. The bot creates its own labels the first time it needs them.
+
+A result other than a reproduction may name the merged pull request that fixes the bug. Once GitHub confirms
+that the tested nightly has it, `publish` adds a line that points the reporter to the latest nightly and asks
+whether the bug still happens there.
+
+A comment that needs information asks for two things at most; `hist-append` refuses a record with more.
 
 ### When "could not reproduce" counts
 
@@ -247,6 +265,8 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
 - **Uploading files:** GitHub's attachment storage refuses the job's token and any App's, so publish
   uploads with a person's token (`ORCAMON_UPLOAD_TOKEN`) and posts the comment with the job's. Only
   publish gets it. It should be a fine-grained token for this repository with only Issues read and write.
+- **What the cache shares:** Claude can write to the machine's cache, so a misled run could change the build, the
+  source or the Python that later runs use. No step that holds a GitHub token runs any of them.
 - **What remains:** a run could plant code somewhere else that `publish` runs, such as the runner's
   Python. That would let it post or label as the bot for the minute before the job's token expires, and
   as the upload token's owner until that one expires or is revoked. Neither token has the `contents`
@@ -255,7 +275,8 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   logins and keyring. Claude's commands run without Claude Code's sandbox, which keeps OrcaSlicer's
   headless screen and Chrome from starting, and a run has no one to approve a command outside it. Use
   an account without personal logins, as GitHub advises for any self-hosted runner.
-- **What posts:** links only to OrcaSlicer's GitHub, no @mentions, none of the marks that close an
+- **What posts:** links only to OrcaSlicer's GitHub, no @mentions (an `@` stays as it is only in inline code,
+  where GitHub reads no mention), none of the marks that close an
   issue, and nothing that looks like a credential. Haiku's reason for turning an issue away goes through
   the same checks. Public logs carry status lines only: no issue text, transcripts or tokens. The run's
   summary, public too, also shows the comment and Claude's summary of its run, both cleaned and checked
@@ -280,8 +301,6 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
 
 ## Still to test
 
-- Uploading the files from a real run. If GitHub refuses the token, the comment goes up without them,
-  saying so.
 - Resuming a session on another machine and another OS.
 - The macOS and Windows build paths: unpacking, launching, recording.
 - Two apps on one macOS or Windows desktop.
