@@ -41,6 +41,10 @@ NEEDS_INFO_DAYS = 7
 RESULT_MARK = "<!-- orcamon:result -->"
 ANY_MARK = re.compile(r"<!-- orcamon:\w+ -->")
 
+# The gate's reaction to a comment: 🚀 on one that starts a run, 👀 on the reporter's reply that starts none.
+RUN_REACTION = "rocket"
+READ_REACTION = "eyes"
+
 
 def last_result(comments):
     """The index of the bot's latest result among an issue's comments, oldest first; None without one."""

@@ -27,12 +27,13 @@ workflow would not keep that lock, because its jobs would be defined in orcamon'
   it, why it did nothing, and that a reply can bring it back. If Haiku can't answer, the issue runs, and
   the triage decides.
 - **`/bot orcamon …`:** only at the start of a comment, from someone with write access or above (the
-  triage role too with `ORCAMON_ALLOW_TRIAGE`), checked through the API. The gate reacts 👀.
+  triage role too with `ORCAMON_ALLOW_TRIAGE`), checked through the API. The gate reacts 🚀.
 - **The reporter's comment**, on an open issue: the question is no longer whether the issue is the bot's business,
   but whether the reporter brings a point for it to act on. Haiku reads the bot's last result and everything
   written since ([prompts/reply.md](prompts/reply.md)). An objection with a reason, new information or a question
   gets a run; an acknowledgement or a complaint doesn't. What the run does about it is Claude's to decide, with
-  the whole issue at hand. The gate reacts 👀 either way and posts nothing; its reasoning is in the run's summary.
+  the whole issue at hand. The gate reacts 🚀 to a comment that gets a run and 👀 to one that doesn't, and posts
+  nothing; its reasoning is in the run's summary.
   A first reply often announces the file or the answer that comes an hour later. That gets no run, and the next
   comment asks again, about all of them together. Without a result there is nothing to act on, except in an
   issue's first two hours, when its first run may still be going.

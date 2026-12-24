@@ -24,12 +24,12 @@ Comment on an issue, starting the comment with `/bot orcamon`:
 | `/bot orcamon start over` | Forgets its earlier runs on this issue and starts fresh |
 | `/bot orcamon lesson: <what to remember>` | Notes a lesson for future runs, which a maintainer reviews before the bot learns it |
 
-The reporter needs no command. When they comment on an open issue, the bot reads it and reacts 👀. If they bring
-a point, such as an objection to its result, new information or a question, it acts on that: it reconsiders, tests
-again or explains. A thank-you or a complaint starts nothing. The run's summary says how it decided. It comes back
-like this up to three times per issue; after that, it takes a command.
+The reporter needs no command. When they comment on an open issue, the bot reads it. If they bring a point, such
+as an objection to its result, new information or a question, it reacts 🚀 and acts on that: it reconsiders, tests
+again or explains. A thank-you or a complaint gets 👀 and starts nothing. The run's summary says how it decided. It
+comes back like this up to three times per issue; after that, it takes a command.
 
-People with write access to the repository can use these commands. The bot reacts 👀 when it sees
+People with write access to the repository can use these commands. The bot reacts 🚀 when it sees
 a command and 👍 when it has answered it. Commands sent while it's busy are answered together in its
 next comment.
 

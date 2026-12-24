@@ -237,8 +237,17 @@ class GateTest(TempHome):
             with open(summary, encoding="utf-8") as f:
                 self.assertIn(reason, f.read())
             self.assertEqual(self.read_outputs()["run"], "true" if run else "false")
-            react.assert_called_once_with("OrcaSlicer/OrcaSlicer", 55, "eyes")
+            react.assert_called_once_with("OrcaSlicer/OrcaSlicer", 55, "rocket" if run else "eyes")
             posted.assert_not_called()
+
+    def test_a_command_gets_the_reaction_of_a_run(self):
+        self.outputs()
+        comment = {"id": 55, "body": "/bot orcamon", "user": {"login": "maint", "type": "User"}}
+        self.event("issue_comment", {"action": "created", "issue": self.ISSUE, "comment": comment})
+        with mock.patch.object(github, "permission", return_value="write"), \
+                mock.patch.object(github, "react") as react:
+            self.assertEqual(gate.main([]), 0)
+        react.assert_called_once_with("OrcaSlicer/OrcaSlicer", 55, "rocket")
 
     def test_a_reply_during_the_first_run(self):
         out, question = self.reply("I forgot the project: a.3mf", now="2026-12-20T10:05:00Z")

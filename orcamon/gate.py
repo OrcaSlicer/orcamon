@@ -9,11 +9,11 @@ call for the bot to act?
   Haiku's reason (texts.out_of_scope) and labels the issue bot_out_of_scope, so the reporter knows the
   bot saw it and why it did nothing; a maintainer who disagrees comments `/bot orcamon`.
 - `/bot orcamon …`: from someone with write access or above (ORCAMON_ALLOW_TRIAGE=1 lets the triage
-  role in too), checked through the API. The gate reacts 👀; no Haiku.
+  role in too), checked through the API. The gate reacts 🚀; no Haiku.
 - The reporter's comment on an open issue: Haiku reads the bot's last result and everything written since, and
   says whether the reporter brings a point for the bot to act on: an objection with a reason, new information, a
-  question. An acknowledgement or a complaint gets no run. The gate reacts 👀 either way and posts nothing.
-  After a no, the reporter's next comment asks again, about all of them together.
+  question. An acknowledgement or a complaint gets no run. The gate reacts 🚀 when a run starts and 👀 when none
+  does, and posts nothing. After a no, the reporter's next comment asks again, about all of them together.
 - workflow_dispatch with an issue number: a maintainer starting a run from the Actions page. With its
   "Check scope with Haiku first" box ticked (gate: true), Haiku reads the issue as for a new one, and a
   no ends the run with Haiku's reason in the summary, posting nothing; unticked, the run starts whatever
@@ -245,7 +245,7 @@ def main(argv=None):
     d = decide(event_name, payload, repo)
     number = (payload.get("issue") or {}).get("number") or (payload.get("inputs") or {}).get("issue")
     if d["react"] and not common.dry_run():
-        github.react(repo, d["react"], "eyes")
+        github.react(repo, d["react"], labels.RUN_REACTION if d["run"] else labels.READ_REACTION)
     if d["post"]:
         if common.dry_run():
             common.log(f"dry run: would post {d['post']!r} and add the label {labels.OUT_OF_SCOPE}")
