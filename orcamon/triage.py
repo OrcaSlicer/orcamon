@@ -25,7 +25,8 @@ import uuid
 
 from . import app, builds, common, conversation, gate, hist, procs, tools, verify
 
-MODEL, EFFORT = "claude-opus-5-6", "medium"  # unless ORCAMON_MODEL and ORCAMON_EFFORT say
+FALLBACK_MODEL = "claude-opus-5-6"  # when ORCAMON_MODEL names none, or one Claude does nothing with
+NO_START_S = 120  # a run that ends sooner, having written nothing, never got to work
 START_OVER = re.compile(r"\b(?:start (?:over|afresh|from scratch)|new session|fresh session)\b", re.I)
 RESUME_FAILED = re.compile(r"no conversation found|session[^\n]{0,40}not found|could not (?:find|resume)[^\n]{0,40}session", re.I)
 AUTH_FAILURE = re.compile(r"authentication_error|authentication_failed|invalid (?:x-)?api.?key|invalid bearer token"
@@ -35,7 +36,10 @@ SCRATCH = {"stream.jsonl", "claude.stderr", "comment.md"}  # the run's working f
 
 
 def model():
-    return os.environ.get("ORCAMON_MODEL") or MODEL, os.environ.get("ORCAMON_EFFORT") or EFFORT
+    """(the model of the run, its effort level), as ORCAMON_MODEL and ORCAMON_EFFORT set them: the repository's
+    variables of those names. Unset, empty or not usable, they fall back to FALLBACK_MODEL and
+    common.FALLBACK_EFFORT."""
+    return common.model("ORCAMON_MODEL", FALLBACK_MODEL), common.effort("ORCAMON_EFFORT")
 
 
 # ---- the session ---------------------------------------------------------------------------------
@@ -100,9 +104,8 @@ def mcp_config(rdir, build):
     return path
 
 
-def run_claude(claude, issue, run, idir, rdir, build, session_id, resume):
+def run_claude(claude, issue, run, idir, rdir, build, session_id, resume, name, effort):
     os.makedirs(os.path.join(rdir, "orca", "datadir"), exist_ok=True)
-    name, effort = model()
     cmd = [claude, "-p", f"/orcamon {issue} .work/{run}",
            *(["--resume", session_id] if resume else ["--session-id", session_id]),
            "--output-format", "stream-json", "--verbose",
@@ -133,6 +136,14 @@ def auth_failed(rdir):
 
 def resume_failed(rdir):
     return RESUME_FAILED.search(_tail(rdir)) is not None
+
+
+def never_started(hpath, run, rdir, seconds):
+    """Whether Claude ended within NO_START_S without a record and without having written anything. A model that
+    doesn't exist ends a run like that, and so does a token that is refused."""
+    _, result, _ = read_stream(rdir)
+    wrote = ((result or {}).get("usage") or {}).get("output_tokens")
+    return seconds < NO_START_S and not wrote and not hist.last(hist.read(hpath), "claude", run)
 
 
 def read_stream(rdir):
@@ -187,10 +198,11 @@ def _count(n):
 
 def usage_line(start, end):
     """What a run used, from its run_start and run_end: <model>, <effort> effort, 3 min; estimated cost
-    $1.28; tokens 1.2M in (1.1M cached), 35k out; limit five_hour: allowed, 42% used, resets 18:00 UTC"""
+    $1.28; tokens 1.2M in (1.1M cached), 35k out; limit five_hour: allowed, 42% used, resets 18:00 UTC.
+    The run's end names the model and effort when they aren't the ones it started with."""
     usage, seconds = end.get("usage") or {}, end.get("duration_s") or 0
     cost = usage.get("run_cost_usd")
-    line = (f"{start.get('model')}, {start.get('effort')} effort, "
+    line = (f"{end.get('model') or start.get('model')}, {end.get('effort') or start.get('effort')} effort, "
             f"{f'{seconds / 60:.0f} min' if seconds >= 60 else f'{seconds} s'}; "
             f"estimated cost {'unknown' if cost is None else f'${cost:.2f}'}; "
             f"tokens {_count(usage.get('input_tokens', 0))} in ({_count(usage.get('cached_tokens', 0))} cached), "
@@ -296,11 +308,20 @@ def main(argv=None):
         sid, resume, why = choose_session(idir, triggers)
         if not resume:
             conversation.write_session_id(idir, sid)
-        rc = run_claude(claude, number, run, idir, rdir, build, sid, resume)
+        rc = run_claude(claude, number, run, idir, rdir, build, sid, resume, name, effort)
         if resume and not hist.last(hist.read(hpath), "claude", run) and resume_failed(rdir):
             sid, resume, why = str(uuid.uuid4()), False, "the last session could not be resumed"
             conversation.write_session_id(idir, sid)
-            rc = run_claude(claude, number, run, idir, rdir, build, sid, False)
+            rc = run_claude(claude, number, run, idir, rdir, build, sid, False, name, effort)
+        fallback = FALLBACK_MODEL, common.FALLBACK_EFFORT
+        if (name, effort) != fallback and never_started(hpath, run, rdir, time.time() - started):
+            common.warn(f"Claude did nothing with {name} at {effort} effort: running {' at '.join(fallback)} effort")
+            name, effort = fallback
+            if not resume:  # the id may be taken by the session that never started
+                sid = str(uuid.uuid4())
+                conversation.write_session_id(idir, sid)
+            rc = run_claude(claude, number, run, idir, rdir, build, sid, resume, name, effort)
+            end.update(model=name, effort=effort)
         reported, result, limit = read_stream(rdir)
         usage = usage_of(result, limit)
         usage["run_cost_usd"] = own_cost(usage["cost_usd"], sid if resume else None, hist.read(hpath))

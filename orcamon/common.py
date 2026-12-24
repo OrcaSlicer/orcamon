@@ -199,6 +199,37 @@ def die(msg, code=1):
     sys.exit(code)
 
 
+def warn(msg):
+    """A status line that the run's page also shows as a warning; public like the log."""
+    print(f"::warning::orcamon: {msg}", flush=True)
+
+
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+FALLBACK_EFFORT = "medium"
+MODEL_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:\[\]-]*")
+
+
+def effort(variable):
+    """The effort level the environment variable sets; FALLBACK_EFFORT when it is unset, empty or no level."""
+    value = (os.environ.get(variable) or "").strip().lower()
+    if value in EFFORTS:
+        return value
+    if value:  # the value itself stays out of the public log
+        warn(f"{variable} is no effort level ({', '.join(EFFORTS)}): using {FALLBACK_EFFORT}")
+    return FALLBACK_EFFORT
+
+
+def model(variable, fallback):
+    """The model the environment variable names; fallback when it is unset, empty or can't be a model's name.
+    Whether there is such a model shows only when it is asked."""
+    value = (os.environ.get(variable) or "").strip()
+    if MODEL_NAME.fullmatch(value):
+        return value
+    if value:
+        warn(f"{variable} can't be a model's name: using {fallback}")
+    return fallback
+
+
 def read_json(path, default=None):
     try:
         with open(path, encoding="utf-8") as f:

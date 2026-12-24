@@ -21,7 +21,8 @@ call for the bot to act?
   the model would say, as after /bot orcamon.
 
 The model and its effort level are ORCAMON_GATE_MODEL and ORCAMON_GATE_EFFORT, which the workflow sets from the
-repository's variables of those names; unset, GATE_MODEL and GATE_EFFORT here.
+repository's variables of those names. Unset, empty or not usable, they fall back to FALLBACK_MODEL here and to
+common.FALLBACK_EFFORT; a model that gives no answer is replaced by the fallback too.
 
 The OS is the one the maintainer's instructions name ("on Windows"), else one the issue form lists,
 Linux first, among the OSes that have runners (ORCAMON_OSES, default Linux), else the first of those.
@@ -38,7 +39,7 @@ import tempfile
 from . import common, github, labels, texts, tools
 
 BOT_COMMAND = re.compile(r"^\s*/bot\s+orcamon\b", re.I)
-GATE_MODEL, GATE_EFFORT = "claude-sonnet-5-6", "medium"  # unless ORCAMON_GATE_MODEL and ORCAMON_GATE_EFFORT say
+FALLBACK_MODEL = "claude-haiku-5-5"  # when ORCAMON_GATE_MODEL names none, or one that gives no answer
 OS_WORDS = {"linux": "Linux", "macos": "macOS", "mac os": "macOS", "osx": "macOS", "os x": "macOS", "mac": "macOS",
             "windows": "Windows", "win": "Windows"}
 NO_REASON = "the gate's model gave no reason that can be shown"
@@ -140,13 +141,25 @@ def parse_answer(stdout):
 
 def model():
     """(the gate's model, its effort level)"""
-    return os.environ.get("ORCAMON_GATE_MODEL") or GATE_MODEL, os.environ.get("ORCAMON_GATE_EFFORT") or GATE_EFFORT
+    return common.model("ORCAMON_GATE_MODEL", FALLBACK_MODEL), common.effort("ORCAMON_GATE_EFFORT")
 
 
 def ask_model(question):
-    """(run, reason) for a prompt. The model has no tools, no session and no GitHub token. When it can't answer,
-    the issue runs: the triage decides then."""
-    name, effort = model()
+    """(run, reason) for a prompt. A model that gives no answer, as one ORCAMON_GATE_MODEL misnames, is replaced
+    by the fallback. When that can't answer either, the issue runs: the triage decides then."""
+    why = ""
+    for name, effort in dict.fromkeys((model(), (FALLBACK_MODEL, common.FALLBACK_EFFORT))):
+        answer = ask(question, name, effort)
+        if not isinstance(answer, str):
+            return answer
+        why = f"the gate {answer}"
+        common.warn(why)
+    return True, why
+
+
+def ask(question, name, effort):
+    """(run, reason) from the model name for a prompt, or why there is none. The model has no tools, no session
+    and no GitHub token."""
     common.log(f"asking {name} at {effort} effort")
     with tempfile.TemporaryDirectory() as config:
         env = dict(common.without(os.environ, common.GITHUB_SECRETS), CLAUDE_CONFIG_DIR=config)
@@ -157,11 +170,8 @@ def ask_model(question):
             p = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=300,
                                stdin=subprocess.DEVNULL, cwd=config)
         except (OSError, subprocess.TimeoutExpired) as e:
-            return True, f"the gate couldn't ask {name} ({type(e).__name__})"
-    answer = parse_answer(p.stdout)
-    if answer is None:
-        return True, f"the gate got no answer from {name} (exit {p.returncode})"
-    return answer
+            return f"couldn't ask {name} ({type(e).__name__})"
+    return parse_answer(p.stdout) or f"got no answer from {name} (exit {p.returncode})"
 
 
 # ---- deciding ------------------------------------------------------------------------------------

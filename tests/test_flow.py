@@ -152,12 +152,34 @@ class GateTest(TempHome):
         cmd = called.call_args.args[0]
         return {option: cmd[cmd.index(option) + 1] for option in ("--model", "--effort", "--tools")}
 
+    FALLBACK = {"--model": gate.FALLBACK_MODEL, "--effort": common.FALLBACK_EFFORT, "--tools": ""}
+
     def test_the_gates_model_and_effort_are_settings(self):
-        self.assertEqual(self.asked_with(), {"--model": gate.GATE_MODEL, "--effort": gate.GATE_EFFORT, "--tools": ""})
-        os.environ.update(ORCAMON_GATE_MODEL="another-model", ORCAMON_GATE_EFFORT="high")
+        self.assertEqual(self.asked_with(), self.FALLBACK)
+        os.environ.update(ORCAMON_GATE_MODEL="another-model", ORCAMON_GATE_EFFORT=" High ")
         self.assertEqual(self.asked_with(), {"--model": "another-model", "--effort": "high", "--tools": ""})
-        os.environ.update(ORCAMON_GATE_MODEL="", ORCAMON_GATE_EFFORT="")  # as the action passes a variable that isn't set
-        self.assertEqual(self.asked_with(), {"--model": gate.GATE_MODEL, "--effort": gate.GATE_EFFORT, "--tools": ""})
+        for unusable in ("", "  ", "not a model", "--tools"):  # empty: as the action passes a variable that isn't set
+            os.environ.update(ORCAMON_GATE_MODEL=unusable, ORCAMON_GATE_EFFORT="med" if unusable else "")
+            self.assertEqual(self.asked_with(), self.FALLBACK, unusable)
+
+    def test_a_model_that_gives_no_answer_gives_way_to_the_fallback(self):
+        os.environ.update(ORCAMON_GATE_MODEL="no-such-model", ORCAMON_GATE_EFFORT="high")
+        refused = mock.Mock(stdout="", returncode=1)
+        answer = mock.Mock(stdout='{"structured_output": {"run": false, "reason": "A question."}}', returncode=0)
+
+        def ask(*replies):
+            with mock.patch("orcamon.tools.claude", return_value="claude"), \
+                    mock.patch.object(gate.subprocess, "run", side_effect=replies) as called:
+                out = gate.ask_model("a question")
+            return out, [(c.args[0][c.args[0].index("--model") + 1], c.args[0][c.args[0].index("--effort") + 1])
+                         for c in called.call_args_list]
+        fallback = (gate.FALLBACK_MODEL, common.FALLBACK_EFFORT)
+        self.assertEqual(ask(refused, answer), ((False, "A question."), [("no-such-model", "high"), fallback]))
+        (run, reason), asked = ask(refused, refused)  # nobody answers: the issue runs
+        self.assertEqual((run, asked), (True, [("no-such-model", "high"), fallback]))
+        self.assertIn(f"got no answer from {gate.FALLBACK_MODEL}", reason)
+        os.environ.update(ORCAMON_GATE_MODEL="", ORCAMON_GATE_EFFORT="")
+        self.assertEqual(ask(refused)[1], [fallback])  # the fallback is asked once
 
     def test_a_model_that_cant_be_asked_lets_the_issue_run(self):
         with mock.patch("orcamon.tools.claude", return_value="/nonexistent/claude"):
@@ -607,5 +629,5 @@ class SettingsTest(unittest.TestCase):
             self.assertIsNotNone(passed, name)
             self.assertRegex(action, rf"(?m)^  {passed.group(1)}:$")
             self.assertIn(f"        {name}: ${{{{ inputs.{passed.group(1)} }}}}\n", action)
-            self.assertIn(f'os.environ.get("{name}")', text("orcamon", source))
+            self.assertRegex(text("orcamon", source), rf'common\.(model|effort)\("{name}"')
 

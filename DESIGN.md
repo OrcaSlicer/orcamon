@@ -25,7 +25,9 @@ workflow would not keep that lock, because its jobs would be defined in orcamon'
   labels and body ([prompts/gate.md](prompts/gate.md)). It has no tools, no session and no GitHub token, and
   answers `{run, reason}`. When it says the issue isn't an app bug, the gate posts its reason
   ([texts.py](orcamon/texts.py)), so the reporter knows the bot saw it, why it did nothing, and that a reply can
-  bring it back. If the model can't answer, the issue runs, and the triage decides.
+  bring it back. A variable that is unset, empty or not usable falls back to `FALLBACK_MODEL` in
+  [gate.py](orcamon/gate.py) and to medium effort, and so does a model that gives no answer, with a warning on
+  the run's page. If the fallback can't answer either, the issue runs, and the triage decides.
 - **`/bot orcamon …`:** only at the start of a comment, from someone with write access or above (the
   triage role too with `ORCAMON_ALLOW_TRIAGE`), checked through the API. The gate reacts 🚀.
 - **The reporter's comment**, on an open issue: the question is no longer whether the issue is the bot's business,
@@ -54,7 +56,7 @@ Four steps, each with only the token it needs:
 | Step | Tokens | Does |
 |---|---|---|
 | `prepare` | GitHub | Restores the issue's conversation, gathers the requests, fetches the thread and its attachments, and gets the tools and the nightly with its source. Writes Claude's config. Its outputs are the requests, the build, the paths of gh and the source, and the digest of the action's files |
-| `triage` | Claude | Refuses to start if a GitHub token is in its environment. Runs Claude (`ORCAMON_MODEL`, at the effort level `ORCAMON_EFFORT`) on the `/orcamon` skill, with its own `CLAUDE_CONFIG_DIR`. Then ends what Claude started, replays a claimed reproduction in a fresh app (the verification), and empties the step's `GITHUB_ENV`/`GITHUB_PATH`/`GITHUB_OUTPUT` files |
+| `triage` | Claude | Refuses to start if a GitHub token is in its environment. Runs Claude (`ORCAMON_MODEL`, at the effort level `ORCAMON_EFFORT`; unset, empty or not usable, `FALLBACK_MODEL` in [triage.py](orcamon/triage.py) at medium effort, which also takes over when Claude does nothing with the model) on the `/orcamon` skill, with its own `CLAUDE_CONFIG_DIR`. Then ends what Claude started, replays a claimed reproduction in a fresh app (the verification), and empties the step's `GITHUB_ENV`/`GITHUB_PATH`/`GITHUB_OUTPUT` files |
 | `publish` | GitHub | Checks the action's files against prepare's digest. Checks Claude's record and cleans its text, uploads its screenshots and recording (twice if need be) and posts it (without those that can't be uploaded, which stay with the run as an artifact), sets labels and reacts. Packs the conversation, and writes the job summary and a dry run's preview. Runs with `-I -B` and a fresh bytecode folder |
 | `summary` | none | Checks the action's files like publish, and puts publish's summary on the run's page with the links to the artifacts uploaded since |
 

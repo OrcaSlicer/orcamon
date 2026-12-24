@@ -33,16 +33,16 @@ inputs:
     description: "true: people with the triage role may use /bot orcamon too (default: write access and above)"
     default: "false"
   gate-model:
-    description: The model of the gate job, which decides whether an issue or a reply gets a run (empty for orcamon's default)
+    description: The model of the gate job, which decides whether an issue or a reply gets a run (empty or not usable, orcamon's fallback)
     default: ""
   gate-effort:
-    description: Its effort level (empty for orcamon's default)
+    description: Its effort level (empty or not a level, medium)
     default: ""
   model:
-    description: The model of the work job (empty for orcamon's default)
+    description: The model of the work job (empty or not usable, orcamon's fallback)
     default: ""
   effort:
-    description: Its effort level (empty for orcamon's default)
+    description: Its effort level (empty or not a level, medium)
     default: ""
   python-version:
     description: The Python to set up, or "system" to use the runner's own python3
