@@ -4,9 +4,15 @@ A run uses the nightly for its runner's OS (Linux, macOS or Windows; see your `r
 no printer and no network services. On Linux the app runs on a private headless screen; on macOS and
 Windows on the runner's desktop.
 
-- **Printer connection, device tab, sending prints**: no printer. `cannot_test_here`. The send dialog
-  opens, but without a printer it has no print options, and what it shows of a printer's filaments can't be
-  checked. (#18332, #18378)
+- **What a real printer does** with what it is sent (moves, heating, a file it refuses, what its camera
+  shows): `cannot_test_here`. What OrcaSlicer does on its side can be tested for a printer reached over the
+  network (Klipper, OctoPrint and others): connecting, uploading, the send dialog, and the Device tab with the
+  printer's web page. Use the stand-in printer in `recipes/printer-host.md`. (#18541 and #18305 were
+  reproduced that way.)
+- **Bambu Lab printers over LAN or cloud**: they need the network plugin and a printer. The Device tab's own
+  pages, the send dialog's options and filament mapping, and the wizards in the Calibration tab stay empty or
+  disabled: `cannot_test_here`. (#18332, #18378, #18397, #18130) The Calibration menu's tests need no printer:
+  `calibration_generate_test`.
 - **Bambu network plugin, printer cloud services**: not installed, no account. `cannot_test_here`.
 - **Another OS's behaviour** (native dialogs, Metal or DirectX rendering, installer issues): on a run
   of another OS, `cannot_test_here`, naming the OS it needs, unless the report suggests it also

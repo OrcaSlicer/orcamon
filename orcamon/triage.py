@@ -23,7 +23,7 @@ import sys
 import time
 import uuid
 
-from . import app, builds, common, conversation, gate, hist, procs, verify
+from . import app, builds, common, conversation, gate, hist, procs, tools, verify
 
 MODEL, EFFORT = "claude-opus-5-6", "medium"
 START_OVER = re.compile(r"\b(?:start (?:over|afresh|from scratch)|new session|fresh session)\b", re.I)
@@ -32,7 +32,6 @@ AUTH_FAILURE = re.compile(r"authentication_error|authentication_failed|invalid (
                           r"|oauth token (?:has )?(?:expired|been revoked)|please run /login"
                           r"|token (?:is )?(?:expired|invalid|revoked)|not logged in", re.I)
 SCRATCH = {"stream.jsonl", "claude.stderr", "comment.md"}  # the run's working files, not evidence
-STEP_FILES = ("GITHUB_ENV", "GITHUB_PATH", "GITHUB_OUTPUT", "GITHUB_STATE", "GITHUB_STEP_SUMMARY")
 
 
 def model():
@@ -59,7 +58,7 @@ def claude_env(issue, run, rdir, build):
     # Never CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: it turns Claude Code's command sandbox on whatever the
     # settings say, and OrcaSlicer's headless screen and Chrome can't start in that sandbox.
     read_token = os.environ.get("ORCAMON_READ_TOKEN")
-    env = common.without(os.environ, common.GITHUB_SECRETS + STEP_FILES + ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",))
+    env = common.without(os.environ, common.GITHUB_SECRETS + common.STEP_FILES + ("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB",))
     if app.display_args():
         for var in ("DISPLAY", "WAYLAND_DISPLAY"):
             env.pop(var, None)  # the app runs on a private headless screen, never on a desktop
@@ -79,8 +78,14 @@ def claude_env(issue, run, rdir, build):
     env.update(ORCAMON_ISSUE=str(issue), ORCAMON_RUN_ID=str(run), ORCAMON_RUN_DIR=rdir, ORCAMON_MARK=str(run),
                ORCAMON_BUILD=build.name, ORCAMON_HOME=common.home(), CLAUDE_CONFIG_DIR=common.claude_dir(),
                ORCA_MCP_SESSION=os.path.join(rdir, "orca", "session.json"), ORCAMON_OS=common.this_os(),
-               ORCAMON_PYTHON=sys.executable, PYTHONUTF8="1",  # Claude's own scripts read and write UTF-8 too
+               ORCAMON_PYTHON=tools.python(),
+               PYTHONUTF8="1",  # Claude's own scripts read and write UTF-8 too
                PATH=os.pathsep.join([common.bin_dir()] + gh_dirs + [env.get("PATH", "")]))
+    # Claude Code runs commands in the account's own shell. One shell on every runner, bash as on Windows, so
+    # a command that works on one works on all: zsh refuses `gh api …?ref=x` without quotes, for one.
+    bash = shutil.which("bash") if common.this_os() != "Windows" else None
+    if bash:
+        env["CLAUDE_CODE_SHELL"] = bash
     return env
 
 
@@ -216,7 +221,7 @@ def usage_line(start, end):
 
 def clear_step_files():
     """Empty the step's command files, so nothing Claude wrote there reaches later steps."""
-    for var in STEP_FILES:
+    for var in common.STEP_FILES:
         p = os.environ.get(var)
         if p and os.path.isfile(p):
             open(p, "wb").close()
@@ -276,7 +281,6 @@ def main(argv=None):
         common.die("triage must not see a GitHub token: Claude reads untrusted issue text")
     claude = os.environ.get("ORCAMON_CLAUDE_BIN") or os.environ.get("ORCAMON_CLAUDE")
     if not claude:
-        from . import tools
         claude = tools.claude()
     build = builds.get(os.environ.get("ORCAMON_BUILD"))
     idir, rdir, edir = common.issue_dir(number), common.run_dir(number, run), common.evidence_dir(number)

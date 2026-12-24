@@ -90,6 +90,11 @@ elif cmd == "call":
         with open(state, "w", encoding="utf-8") as f:
             f.write(args["save_path"])
         print(json.dumps({"path": args["save_path"]}))
+    elif rest[0] == "app_state":
+        note = os.environ.get("FAKE_NOTIFICATION")
+        if note == "no answer":
+            sys.exit(3)
+        print(json.dumps({"ready": True, "notifications": [{"level": "info", "text": note}] if note else []}))
     elif rest[0] == "recording_stop":
         print(json.dumps({"seconds": 2.0, "encode": {"status": "running", "job": "j7", "tool": "recording_encode"}}))
     elif rest[0] == "app_wait" and args.get("for") == "job" and args.get("job") == "j7" and "--wait" in rest:

@@ -4,12 +4,13 @@ GitHub token, and Claude hasn't run yet.
 1. A fresh run folder (<home>), and the issue's conversation restored into it.
 2. The requests no earlier run handled (pending.py). None: "nothing new to do", and the job ends.
 3. The thread and its attachments (fetch.py), a trigger record per request, a fetch record.
-4. Claude Code, gh, this OS's newest nightly, the OrcaSlicer MCP skill, each fetched once per machine.
+4. Claude Code, gh, this OS's newest nightly and its source, the OrcaSlicer MCP skill, each fetched once per
+   machine.
 5. Claude's config for the run: its settings, the orcamon skill with the knowledge base, the MCP skill,
    and the commands Claude uses (<home>/bin).
 
 Its step outputs reach the later steps through the runner, so Claude can't change them: the issue,
-the requests, the build, gh's path and digest, and the digest of this action's files. publish trusts
+the requests, the build, the paths of gh and the source, and the digest of this action's files. publish trusts
 those, never a file Claude could have edited.
 """
 
@@ -134,11 +135,12 @@ def main(argv=None):
 
     claude, gh = tools.claude(), tools.gh()
     build = builds.nightly()
+    source = tools.source(build)  # before the cleanup, which spares what was just used
     builds.cleanup()
     write_claude_config(tools.mcp_skill(), idir)
     write_wrappers(common.bin_dir())
     outputs(skip="false", requests=",".join(r["id"] for r in requests), build=build.name,
-            claude=claude, gh=gh)
+            claude=claude, gh=gh, source=source or "")
     common.log(f"#{number}: {len(requests)} request(s) ({', '.join(r['kind'] for r in requests)}); "
                f"build {build.name}; {common.this_os()} {common.this_arch()}")
     return 0

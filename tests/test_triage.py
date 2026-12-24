@@ -1,12 +1,13 @@
 import json
 import os
+import sys
 import unittest
 from unittest import mock
 
 from fakes import make_fake_claude
 from helpers import TempHome, make_build
 
-from orcamon import common, conversation, hist, pending, triage
+from orcamon import builds, common, conversation, hist, pending, tools, triage
 
 BUILD = "20261221-1651-abcdef1"
 
@@ -15,7 +16,8 @@ class TriageTest(TempHome):
     def setUp(self):
         super().setUp()
         make_build(self.cache, BUILD)
-        os.environ.update(ORCAMON_ISSUE="9", ORCAMON_BUILD=BUILD, ORCAMON_CLAUDE_BIN=make_fake_claude(self.tmp))
+        os.environ.update(ORCAMON_ISSUE="9", ORCAMON_BUILD=BUILD, ORCAMON_CLAUDE_BIN=make_fake_claude(self.tmp),
+                          ORCAMON_CLAUDE_PYTHON=sys.executable)
         os.makedirs(common.issue_dir(9))
 
     def run_once(self, run_id, instructions=None):
@@ -61,6 +63,17 @@ class TriageTest(TempHome):
         self.assertIn("ORCAMON_PYTHON", seen)
         self.assertIn("TMPDIR", seen)  # temporary files stay in the run's folder
         self.assertIn("GH_CONFIG_DIR", seen)  # gh never finds the runner account's own login
+
+    def test_what_prepare_fetched_reaches_claude(self):
+        os.environ["ORCAMON_SOURCE"] = "/cache/source/abc"
+        with mock.patch.object(tools, "python", return_value="/cache/python"):
+            env = triage.claude_env(9, "4", common.run_dir(9, "4"), builds.get())
+        self.assertEqual((env["ORCAMON_PYTHON"], env["ORCAMON_SOURCE"]), ("/cache/python", "/cache/source/abc"))
+
+    @unittest.skipIf(sys.platform == "win32", "Claude Code uses Git Bash there")
+    def test_claudes_commands_run_in_bash(self):
+        env = triage.claude_env(9, "4", common.run_dir(9, "4"), builds.get())
+        self.assertEqual(os.path.basename(env["CLAUDE_CODE_SHELL"]), "bash")
 
     def test_run_start_says_which_oses_have_runners(self):
         os.environ["ORCAMON_OSES"] = "Linux, Windows"

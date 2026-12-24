@@ -83,6 +83,45 @@ class HistTest(TempHome):
         self.assertIn("missing_info", hist.claude_record_problems(rec)[0])
         self.assertEqual(hist.claude_record_problems(dict(rec, missing_info=["the project file"])), [])
 
+    def test_needs_info_asks_for_two_things_at_most(self):
+        record = {"type": "claude", "status": "needs_info", "classification": "bug", "summary": "s", "comment": "c"}
+        self.assertEqual(hist.claude_record_problems(dict(record, missing_info=["a", "b"])), [])
+        (problem,) = hist.claude_record_problems(dict(record, missing_info=["a", "b", "c"]))
+        self.assertIn("missing_info may hold at most 2, not 3", problem)
+        # The bot itself asks the reporter to try the nightly that has the fix.
+        self.assertIn("leave one thing", hist.claude_record_problems(dict(record, missing_info=["a", "b"], fixed_by=5))[0])
+        self.assertEqual(hist.claude_record_problems(dict(record, missing_info=["a"], fixed_by=5)), [])
+        self.assertIn("too long", hist.claude_record_problems(dict(record, missing_info=["a"], comment="x" * 20_001))[0])
+        self.assertIn("by_design is for", hist.claude_record_problems(dict(record, missing_info=["a"], by_design="ruled"))[0])
+        self.assertIn("must be an array", hist.claude_record_problems(dict(record, missing_info=3, fixed_by=5))[0])
+        self.assertIn("at least 1", hist.claude_record_problems(dict(record, missing_info=["a"], fixed_by=0))[0])
+
+    def test_a_reproduced_bug_that_may_be_intended_is_recorded_as_such(self):
+        record = {"type": "claude", "status": "reproduced", "classification": "bug", "summary": "s",
+                  "comment": "**This may be intended:** the tooltip says so."}
+        self.assertIn("set by_design", hist.claude_record_problems(record)[0])
+        for value in ("possible", "ruled"):
+            self.assertEqual(hist.claude_record_problems(dict(record, by_design=value)), [])
+        with mock.patch.object(github, "by_maintainer", return_value=False):
+            self.assertIn("ruled_in must link", hist.ruling_problems(dict(record, by_design="ruled"))[0])
+            self.assertEqual(hist.ruling_problems(dict(record, by_design="possible")), [])
+        with mock.patch.object(github, "by_maintainer", return_value=True):
+            self.assertEqual(hist.ruling_problems(dict(record, by_design="ruled", ruled_in="x")), [])
+        self.assertTrue(hist.claude_record_problems(dict(record, by_design="yes")))
+        self.assertEqual(hist.claude_record_problems(dict(record, comment="It crashes.")), [])
+
+    def test_a_bug_that_showed_isnt_fixed_by_what_the_build_has(self):
+        record = {"type": "claude", "status": "reproduced", "classification": "bug", "summary": "s", "comment": "c"}
+        self.assertIn("leave fixed_by out", hist.claude_record_problems(dict(record, fixed_by=5))[0])
+
+    def test_a_reason_too_long_to_post_is_refused(self):
+        record = {"type": "claude", "status": "out_of_scope", "classification": "feature"}
+        self.assertEqual(hist.claude_record_problems(dict(record, scope_reason="x" * 300)), [])
+        self.assertIn("301 characters", hist.claude_record_problems(dict(record, scope_reason="x" * 301))[0])
+        # Nobody posts the reason of an issue that can't be tested here.
+        self.assertEqual(hist.claude_record_problems(dict(record, status="cannot_test_here", scope_reason="x" * 301,
+                                                          summary="s", comment="c")), [])
+
     def test_not_reproduced_takes_all_that_settles_the_report(self):
         here, other = common.this_os(), next(o for o in common.OSES if o != common.this_os())
         settled = {"type": "claude", "status": "not_reproduced", "classification": "bug", "summary": "s",

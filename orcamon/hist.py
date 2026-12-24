@@ -24,11 +24,13 @@ import os
 import re
 import sys
 
-from . import builds, cache, common, github
+from . import builds, cache, common, github, texts
 
 RESERVED = {"trigger", "fetch", "run_start", "guard", "verify", "run_end", "published"}
 MAX_LINE = 100_000
-MAX_COMMENT = 60_000
+MAX_COMMENT = 20_000  # a comment is a few lines and a table or two
+FIXABLE = ("cannot_test_here", "needs_info", "not_reproduced")  # the statuses fixed_by goes with
+MAY_BE_INTENDED = re.compile(r"\bmay be (?:intended|intentional|by design)\b", re.I)
 
 
 def path_for(issue):
@@ -100,10 +102,7 @@ def _inline_comment(record, hist_path):
     if not os.path.normcase(path).startswith(os.path.normcase(work) + os.sep):
         raise ValueError("comment_file must be a file in this issue's .work folder")
     with open(path, encoding="utf-8") as f:
-        text = f.read()
-    if len(text) > MAX_COMMENT:
-        raise ValueError(f"the comment is too long ({len(text)} > {MAX_COMMENT} characters)")
-    record["comment"] = text
+        record["comment"] = f.read()
     return record
 
 
@@ -128,8 +127,11 @@ def _value_problems(key, value, spec):
     kind = spec.get("type")
     if kind in TYPES and not TYPES[kind](value):
         return [f"{key} must be a{'n' if kind[0] in 'aeiou' else ''} {kind}"]
-    if kind == "number" and not spec.get("minimum", value) <= value <= spec.get("maximum", value):
-        return [f"{key} must be between {spec.get('minimum')} and {spec.get('maximum')}"]
+    if kind in ("number", "integer") and not spec.get("minimum", value) <= value <= spec.get("maximum", value):
+        return [f"{key} must be at least {spec.get('minimum')}" if "maximum" not in spec else
+                f"{key} must be between {spec.get('minimum')} and {spec['maximum']}"]
+    if kind == "array" and len(value) > spec.get("maxItems", len(value)):
+        return [f"{key} may hold at most {spec['maxItems']}, not {len(value)}: keep what matters most"]
     if kind == "array" and "items" in spec:
         return [p for i, item in enumerate(value) for p in _value_problems(f"{key}[{i}]", item, spec["items"])]
     return []
@@ -173,6 +175,15 @@ def fix_problems(record):
             "don't call the bug fixed in the comment, and choose the status without it"]
 
 
+def ruling_problems(record):
+    """Why a maintainer's ruling that the behaviour is by design can't be told as one; empty when it can."""
+    if record.get("by_design") != "ruled" or github.by_maintainer(common.repo(), record.get("ruled_in")):
+        return []
+    return ["ruled_in must link the comment in which an owner, a member or a collaborator says that this is by design, "
+            f"such as https://github.com/{common.repo()}/issues/1#issuecomment-2, and GitHub doesn't confirm this one: use "
+            "by_design possible"]
+
+
 def claude_record_problems(record):
     """What makes Claude's record wrong, by record.schema.json and the rules its descriptions give for
     each status; empty when it is right. Keys the schema doesn't name are allowed."""
@@ -184,6 +195,25 @@ def claude_record_problems(record):
     status = record.get("status")
     if status in ("out_of_scope", "cannot_test_here") and not record.get("scope_reason"):
         problems.append(f"a {status} record needs a scope_reason")
+    reason = str(record.get("scope_reason") or "")
+    if status == "out_of_scope" and len(reason) > texts.MAX_REASON:
+        problems.append(f"scope_reason is {len(reason)} characters long, and the bot posts at most "
+                        f"{texts.MAX_REASON}: shorten it")
+    if len(str(record.get("comment") or "")) > MAX_COMMENT:
+        problems.append(f"the comment is too long ({len(str(record['comment']))} > {MAX_COMMENT} characters)")
+    if status != "reproduced" and record.get("by_design"):
+        problems.append("by_design is for a reproduced bug: leave it out")
+    asked = record.get("missing_info")
+    if status == "needs_info" and record.get("fixed_by") and isinstance(asked, list) and len(asked) > 1:
+        problems.append("with fixed_by the bot asks the reporter to try the nightly, which is one of the two things a "
+                        "comment may ask for: leave one thing in missing_info")
+    if status == "reproduced":
+        if record.get("fixed_by"):
+            problems.append("the bug showed on this build, so a pull request it contains didn't fix it: leave "
+                            "fixed_by out")
+        if not record.get("by_design") and MAY_BE_INTENDED.search(str(record.get("comment") or "")):
+            problems.append("the comment says the behaviour may be intended: set by_design (possible, or ruled when a "
+                            "maintainer has said so)")
     if status not in ("out_of_scope", "error", None):
         if not record.get("summary"):
             problems.append(f"a {status} record needs a summary")
@@ -213,7 +243,7 @@ def cli_append(argv=None, stdin=None):
             record = _inline_comment(record, path)
             problems = []
             if record.get("type") == "claude":
-                problems = claude_record_problems(record) or fix_problems(record)
+                problems = claude_record_problems(record) or fix_problems(record) + ruling_problems(record)
             if problems:
                 raise ValueError("the record wasn't added: " + "; ".join(problems) +
                                  " (references/record.schema.json)")

@@ -5,7 +5,8 @@ stalls. Look first for the number in `plate_slice` or `plate_slice_stats` (`../m
 script.
 
 `script_run` can't reach the sliced toolpaths, but it can export the G-code and read it. It may open files
-only in OrcaSlicer's own folders, so export into the data folder:
+only in OrcaSlicer's own folders, so export into the data folder. The bot records the replay for its comment, so
+the script also closes the "Exported successfully" pop-up, which shows the file's full path:
 
 ```python
 import os, re
@@ -15,6 +16,11 @@ path = os.path.join(tools.call("app_state", {})["config_folder"], "check.gcode")
 reply = tools.call("project_export", {"format": "gcode", "path": path, "overwrite": True, "silent": True})
 while reply.get("status") == "running":
     reply = tools.call("app_wait", {"for": "job", "job": reply["job"], "timeout_s": 50})
+
+try:
+    tools.call("widget_click", {"target": {"imgui_name": "Close"}})
+except Exception:  # it is not on screen; the check goes on
+    pass
 
 word = re.compile(r"([XYE])(-?\d*\.?\d+)")
 x = y = feature = None

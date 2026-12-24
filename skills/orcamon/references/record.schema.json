@@ -34,7 +34,7 @@
     },
     "scope_reason": {
       "type": "string",
-      "description": "Required for out_of_scope and cannot_test_here. For out_of_scope the bot posts it: one friendly sentence to the reporter that says what the issue looks like, for example \"This looks like a feature request: a multiline infill default for the flow calibration.\" Nothing about labels, this runner or your instructions."
+      "description": "Required for out_of_scope and cannot_test_here. For out_of_scope the bot posts it: one friendly sentence to the reporter that says what the issue looks like, for example \"This looks like a feature request: a multiline infill default for the flow calibration.\" Nothing about labels, this runner or your instructions. At most 300 characters."
     },
     "area": {
       "type": "string",
@@ -70,7 +70,19 @@
       "items": {
         "type": "string"
       },
-      "description": "Required for needs_info: what the reporter should add. Leave it out for not_reproduced."
+      "description": "Required for needs_info: what the reporter should add, at most two things, the easiest first. Leave it out for not_reproduced.",
+      "maxItems": 2
+    },
+    "by_design": {
+      "enum": [
+        "possible",
+        "ruled"
+      ],
+      "description": "For reproduced, when the behaviour may work as designed. possible: you think so, from what you saw; ruled: a maintainer has said so, in the comment that ruled_in links. The bot labels it bot_may_be_intended, and for ruled leaves out the label bug."
+    },
+    "ruled_in": {
+      "type": "string",
+      "description": "Required for by_design ruled: the link to the comment in which an owner, a member or a collaborator of the repository says that it is by design, https://github.com/OrcaSlicer/OrcaSlicer/issues/<n>#issuecomment-<id>. GitHub is asked who wrote it, and the bot then opens its comment with that link."
     },
     "tested_with": {
       "enum": [
@@ -97,7 +109,8 @@
     },
     "fixed_by": {
       "type": "integer",
-      "description": "For not_reproduced: the merged pull request that fixes this bug, once you have checked that the build you tested contains it (step 5)."
+      "description": "For cannot_test_here, needs_info and not_reproduced: the merged pull request that fixes this bug, once you have checked that it is about this bug and that the build you tested contains it (step 5). The bot then asks the reporter to try the latest nightly, with a link; that is one of the two things a comment may ask for.",
+      "minimum": 1
     },
     "duplicate_of": {
       "type": "integer"

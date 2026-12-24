@@ -3,9 +3,9 @@
 Facts that helped reproduce issues. Each entry names the issue or run it came from.
 
 - A build ships each vendor's profiles packed (`<Vendor>.opc`), and the app installs them itself when a
-  printer or filament is installed (SKILL.md step 5). To read a profile's values as JSON, use the
-  source tree: https://github.com/OrcaSlicer/OrcaSlicer/tree/main/resources/profiles. (Maintainer,
-  after the dry runs of #18474.)
+  printer or filament is installed (SKILL.md step 5). To read a profile's values as JSON, use
+  the source at the tested nightly's commit: `$ORCAMON_SOURCE/resources/profiles/`. (Maintainer, after the
+  dry runs of #18474.)
 - At 100% sparse infill, OrcaSlicer prints all of it as internal solid infill, with the "Internal solid
   infill pattern". The sparse infill pattern is ignored by design. (Maintainer, #18489.)
 - With `use_relative_e_distances` off, slicing stops with an error when `before_layer_change_gcode` or

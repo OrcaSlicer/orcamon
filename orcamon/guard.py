@@ -35,7 +35,7 @@ def action_key(action_id):
     return m.group(1) if m else ""
 
 
-def _expand(value, replay_dir, variables):
+def expand(value, replay_dir, variables):
     """A replay step's arguments with ${replay_dir} and ${vars.NAME} filled in, as the engine will."""
     if isinstance(value, str):
         if replay_dir:
@@ -43,9 +43,9 @@ def _expand(value, replay_dir, variables):
         return re.sub(r"\$\{vars\.([A-Za-z0-9_]+)\}",
                       lambda m: str(variables.get(m.group(1), m.group(0))), value)
     if isinstance(value, list):
-        return [_expand(v, replay_dir, variables) for v in value]
+        return [expand(v, replay_dir, variables) for v in value]
     if isinstance(value, dict):
-        return {k: _expand(v, replay_dir, variables) for k, v in value.items()}
+        return {k: expand(v, replay_dir, variables) for k, v in value.items()}
     return value
 
 
@@ -53,13 +53,13 @@ def check_replay(replay, replay_dir=None, variables=None, depth=0):
     """Why a replay may not run (a step loads a file that sets a script), or None."""
     if not isinstance(replay, dict) or not isinstance(replay.get("steps"), list):
         return None  # not a replay: the engine refuses it
-    v = {k: _expand(val, replay_dir, {}) for k, val in (replay.get("vars") or {}).items()} \
+    v = {k: expand(val, replay_dir, {}) for k, val in (replay.get("vars") or {}).items()} \
         if isinstance(replay.get("vars"), dict) else {}
     v.update(variables or {})
     for i, step in enumerate(replay["steps"]):
         if not isinstance(step, dict):
             continue
-        reason = check_call(str(step.get("tool", "")), _expand(step.get("args") or {}, replay_dir, v),
+        reason = check_call(str(step.get("tool", "")), expand(step.get("args") or {}, replay_dir, v),
                             replay_dir, depth + 1)
         if reason:
             return f"replay step {i}: {reason}"

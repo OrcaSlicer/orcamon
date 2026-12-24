@@ -129,11 +129,12 @@ def attach(repo_id, path, content_type, auth):
     """Upload an image or a video to GitHub's attachment storage, the request `gh issue comment --attach`
     makes; its address, for a comment to show. The storage takes nothing else (no zips), and only from a
     person's token whose account can write to the repository: a workflow's or an App's gets a 404. Until a
-    comment shows the file, only people signed in can open it."""
+    comment shows the file, only people signed in can open it. A file takes a second or two, so a reply that
+    takes minutes isn't worth waiting for."""
     query = urllib.parse.urlencode({"name": os.path.basename(path), "content_type": content_type,
                                     "repository_id": repo_id})
     with open(path, "rb") as f:
-        reply, _ = request("POST", f"{UPLOADS}user-attachments/assets?{query}", f.read(), auth=auth, timeout=300)
+        reply, _ = request("POST", f"{UPLOADS}user-attachments/assets?{query}", f.read(), auth=auth, timeout=120)
     url = reply.get("url") if isinstance(reply, dict) else None
     if not isinstance(url, str) or not ATTACHMENT_RE.fullmatch(url):
         raise GitHubError(0, "the reply has no address for the file")
@@ -159,6 +160,21 @@ def remove_label(repo, number, name):
     except GitHubError as e:
         if e.status != 404:
             raise
+
+
+def by_maintainer(repo, url):
+    """Whether url is a comment on an issue or a pull request of repo by one of its people: an owner, a member
+    or a collaborator, as GitHub marks them. False when GitHub can't say."""
+    m = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/(?:issues|pull)/(\d+)#issuecomment-(\d+)", str(url), re.I)
+    if not m:
+        return False
+    try:
+        data = get(f"repos/{repo}/issues/comments/{m.group(2)}") or {}
+    except (GitHubError, OSError) as e:
+        common.log(f"couldn't check who wrote comment {m.group(2)} ({str(e)[:120]})")
+        return False
+    return ((data.get("user") or {}).get("type") == "User" and str(data.get("issue_url")).endswith(f"/issues/{m.group(1)}")
+            and data.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR"))
 
 
 def merged_into(repo, pull, commit):

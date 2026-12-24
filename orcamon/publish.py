@@ -9,7 +9,9 @@ prepare's step outputs, never from a file Claude could edit. Then:
 - whether the issue will close on the result is decided again here, not taken from Claude;
 - one comment is posted with the run's screenshots and recording, uploaded with ORCAMON_UPLOAD_TOKEN, the
   labels for the outcome are set, and each handled /bot orcamon command gets a 👍. The files a replay
-  uses, which GitHub's attachment storage doesn't take, are kept with the run, and the comment links to it;
+  uses, which GitHub's attachment storage doesn't take, and any screenshot or recording it failed to take
+  are kept with the run, and the comment links to it;
+- when a merged fix is in the nightly the bot tested, the comment points to the nightly;
 - a published record lists what was posted and the requests it handled;
 - the conversation is packed for the next run, whatever happened;
 - the job summary says what happened (report.py).
@@ -22,19 +24,30 @@ import json
 import os
 import re
 import shutil
+import tempfile
+import time
 import zipfile
 
 from . import builds, common, conversation, gate, github, hist, labels, prepare, report, sanitize, texts
 from .texts import clean_text, leaks
 
 STATUSES = ("out_of_scope", "cannot_test_here", "needs_info", "reproduced", "not_reproduced", "error")
-ATTACH_EXT = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".mov", ".webm")
+# What a file of each kind has near its start, and where.
+MAGIC = {".png": (0, b"\x89PNG\r\n"), ".jpg": (0, b"\xff\xd8\xff"), ".jpeg": (0, b"\xff\xd8\xff"), ".gif": (0, b"GIF8"),
+         ".webp": (8, b"WEBP"), ".webm": (0, b"\x1aE\xdf\xa3"), ".mp4": (4, b"ftyp"), ".mov": (4, b"ftyp")}
+MAX_MEDIA = 50 << 20  # well over what a recording of a replay takes
+OWN_MEDIA = ("repro.mp4", "verify-final.png")  # the replay check's, which only its verdict may post
+# How a reference to a file starts, "![label](./" or "[label](./", with a label that ends within its paragraph.
+REFERENCE = r"(!?\[((?:[^\]\n]|\n(?!\s*\n))*)\])\(\./"
 MAX_BODY = 60_000
 REPLAY_MARK = "<!-- replay -->"
 # The files a replay loads that are zipped with it: models, projects and presets.
 INPUT_EXT = (".stl", ".3mf", ".step", ".stp", ".obj", ".amf", ".ply", ".svg", ".json", ".ini")
 MAX_INPUTS = 20 << 20
 RECORDING = "**Recording** of the replay in a fresh OrcaSlicer:"
+RECORDING_END = f"\n\n{RECORDING}\n"  # how a comment ends that the recording goes after
+UPLOAD_PAUSE_S = 5
+UPLOAD_BUDGET_S = 600  # no second try once the uploads have taken this long: the job's token expires
 
 
 def validate(record):
@@ -55,23 +68,61 @@ def validate(record):
     return problems
 
 
-def local_refs(body, edir, run):
-    """Media the body references as ./name: (kept, dropped) by whether evidence/<run>-name exists."""
-    kept, dropped = [], []
-    for m in re.finditer(r"\]\(\./([^)\s#]+)\)", body):
-        name = m.group(1)
-        ok = name.lower().endswith(ATTACH_EXT) and "/" not in name and os.path.isfile(os.path.join(edir, f"{run}-{name}"))
-        (kept if ok else dropped).append(name)
-    return kept, dropped
+def is_media(path):
+    """Whether path may be posted as a screenshot or a recording. Claude names these files and could have put
+    anything under the name, so: a file of its own, no link; a kind its name says, by how it starts; and nothing
+    that reads like a credential in its name or anywhere in its bytes. What a picture shows, or packs, isn't looked
+    at. One that can't be read isn't posted, and doesn't keep the comment from going up."""
+    kind = MAGIC.get(os.path.splitext(path)[1].lower())
+    try:
+        if not kind or os.path.islink(path) or not os.path.isfile(path) or leaks(os.path.basename(path)):
+            return False
+        with open(path, "rb") as f:
+            content = f.read(MAX_MEDIA + 1)
+    except OSError as e:
+        common.log(f"not posting a picture or a video that can't be read: {type(e).__name__}")
+        return False
+    if len(content) > MAX_MEDIA:
+        return False
+    at, magic = kind
+    return content[at:at + len(magic)] == magic and not leaks(content.decode("latin-1"))
+
+
+def place_media(parts, edir, run):
+    """The parts of Claude's cleaned text with each ./name they reference as ./<run>-name, the file's name in
+    evidence/, and those files in order. A reference to a file that can't be posted would show as a broken image, so
+    a space goes in its place, which can't join the text around it. No other reference is left, so with_media
+    changes only these."""
+    kept = []
+
+    def place(m):
+        name = m.group(3)
+        path = os.path.join(edir, f"{run}-{name}")
+        if ("/" in name or "\\" in name or name.lower() in OWN_MEDIA
+                or not (path in kept or is_media(path))):
+            return " "
+        if path not in kept:
+            kept.append(path)
+        return f"{m.group(1)}(./{run}-{name})"
+    return [re.sub(REFERENCE + r"([^)\s#]+)\)", place, part) for part in parts], kept
+
+
+def issue_now(repo, number):
+    """The issue as GitHub has it, or None when it can't say."""
+    try:
+        return github.get(f"repos/{repo}/issues/{number}")
+    except (github.GitHubError, OSError):
+        return None
 
 
 def is_open(issue):
     return isinstance(issue, dict) and issue.get("state") == "open"
 
 
-def will_close(record, issue, repo, number, build, not_downloaded=()):
+def will_close(record, issue, repo, number, fix=None, not_downloaded=()):
     """Whether the issue closes on this result unless someone objects or answers. It is decided here, not
-    on Claude's word alone. When in doubt, no: the result is posted and the issue stays open.
+    on Claude's word alone. When in doubt, no: the result is posted and the issue stays open. fix: the pull
+    request that fixes the bug in the tested build (confirmed_fix).
 
     Neither closing result counts when the bot missed something the reporter gave: an attachment it
     couldn't download (not_downloaded), or a comment or an edit made while the run was going."""
@@ -82,7 +133,7 @@ def will_close(record, issue, repo, number, build, not_downloaded=()):
         # here: the issue form sets it on every report.
         settled = labels.VERIFIED not in [lbl.get("name") for lbl in issue.get("labels") or []]
     else:
-        settled = not_reproduced_counts(record, issue, repo, build)
+        settled = not_reproduced_counts(record, issue, fix)
     return settled and not changed_since_read(repo, number, issue)
 
 
@@ -101,101 +152,119 @@ def changed_since_read(repo, number, issue):
                for c in comments)
 
 
-def not_reproduced_counts(record, issue, repo, build):
+def not_reproduced_counts(record, issue, fix):
     """Whether "could not reproduce" settles the report, checked again with what Claude has no say in: the
     issue form's own OS answer, and GitHub on the fix."""
     here, listed = common.this_os(), gate.issue_oses(issue.get("body"))
     if not hist.not_reproduced_problems(record, here, fixed=False) and (not listed or here in listed):
         return True
+    return fix is not None and not hist.not_reproduced_problems(record, here, fixed=True)
+
+
+def confirmed_fix(record, repo, build):
+    """The pull request Claude names as the bug's fix (fixed_by), when GitHub confirms that it is merged and in
+    the build the bot tested; else None. A bug that showed on that build isn't fixed by it. That the pull
+    request is about this bug is Claude's word: GitHub can't say."""
     fix, commit = record.get("fixed_by"), builds.commit_of(build)
-    return (isinstance(fix, int) and bool(commit) and not hist.not_reproduced_problems(record, here, fixed=True)
-            and github.merged_into(repo, fix, commit))
+    if type(fix) is not int or fix < 1 or not commit or record.get("status") not in hist.FIXABLE:
+        return None
+    return fix if github.merged_into(repo, fix, commit) else None
 
 
-def published_replay(path, idir):
-    """replay.json for others: paths into the issue folder become ${replay_dir}/<file>."""
+def design(record, repo):
+    """Whether a reproduced bug works as designed: "ruled" when a maintainer's comment says so, "possible" when
+    Claude thinks so or that comment can't be confirmed, else None."""
+    if record.get("status") != "reproduced" or record.get("by_design") not in ("possible", "ruled"):
+        return None
+    return "ruled" if record["by_design"] == "ruled" and github.by_maintainer(repo, record.get("ruled_in")) else "possible"
+
+
+def published_replay(path, idir, run):
+    """(replay.json for others, the files it names by their name in it), or (None, {}) when there is none to post.
+    Paths into the issue folder become ${replay_dir}/<file>, as a reader puts the files next to the replay."""
     replay = common.read_json(path)
     if replay is None:
-        return None
-    root = os.path.normcase(os.path.realpath(idir))
+        return None, {}
+    root, files = os.path.realpath(idir), {}
+    rdir = os.path.join(root, ".work", str(run))
+
+    def inside(p):
+        return os.path.normcase(os.path.realpath(p)).startswith(os.path.normcase(root) + os.sep)
 
     def fix(v):
-        if isinstance(v, str) and os.path.isabs(v) and os.path.normcase(os.path.realpath(v)).startswith(root + os.sep):
-            return "${replay_dir}/" + os.path.basename(v)
         if isinstance(v, list):
             return [fix(x) for x in v]
         if isinstance(v, dict):
             return {k: fix(x) for k, x in v.items()}
-        return v
-    return json.dumps(fix(replay), indent=2, ensure_ascii=False)
-
-
-def replay_files(path, idir):
-    """The files in the issue folder that the replay at path names, in order."""
-    replay = common.read_json(path)
-    root = os.path.normcase(os.path.realpath(idir))
-    found = []
-
-    def walk(v):
-        if isinstance(v, str) and os.path.isabs(v) and os.path.isfile(v):
-            real = os.path.realpath(v)
-            if os.path.normcase(real).startswith(root + os.sep) and real not in found:
-                found.append(real)
-        elif isinstance(v, list):
-            for x in v:
-                walk(x)
-        elif isinstance(v, dict):
-            for x in v.values():
-                walk(x)
-    walk(replay)
-    return found
+        full = v.replace("${replay_dir}", rdir) if isinstance(v, str) else ""
+        if not os.path.isabs(full) or not inside(full):
+            return v
+        name = os.path.basename(full)
+        # Triage has moved what lay at the top of the run's folder.
+        for file in (full, os.path.join(root, "evidence", f"{run}-{name}")):
+            if os.path.isfile(file) and inside(file):
+                files.setdefault(name, os.path.realpath(file))
+        return "${replay_dir}/" + name
+    text = json.dumps(fix(replay), indent=2, ensure_ascii=False)
+    if common.names_machine(text):  # in a script, say: it would tell where the bot runs, and run nowhere else
+        common.log("the replay names a path of this machine, so it isn't posted")
+        return None, {}
+    # Nothing in it may read as one of the bot's marks or as a picture's place in the comment. Both can only be in
+    # a JSON string, where the escape means the same character.
+    return text.replace("<!--", "\\u003c!--").replace("](", "]\\u0028"), files
 
 
 def file_leaks(path):
-    """Why a file can't be posted because it holds something like a credential, or None. A 3MF is a zip,
-    so its entries are read one by one."""
+    """Why a file can't be posted because it holds something like a credential or a path of this machine, or None.
+    A 3MF is a zip, so its entries are read one by one."""
+    def why(content):
+        text = content.decode("utf-8", "replace")
+        return leaks(text) or ("it names a path of this machine" if common.names_machine(text) else None)
     try:
         if zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as zf:
-                texts = (zf.read(i).decode("latin-1") for i in zf.infolist() if i.file_size <= MAX_INPUTS)
-                return next((r for r in map(leaks, texts) if r), None)
+                if any(i.file_size > MAX_INPUTS for i in zf.infolist()):
+                    return "it is too large to check"
+                return next((r for r in (why(zf.read(i)) for i in zf.infolist()) if r), None)
         with open(path, "rb") as f:
-            return leaks(f.read(MAX_INPUTS + 1).decode("latin-1"))
+            return why(f.read(MAX_INPUTS + 1))
     except (OSError, zipfile.BadZipFile, RuntimeError) as e:
         return f"it can't be read ({e.__class__.__name__})"
 
 
 def pack_inputs(files, idir, dest):
-    """Zip the models, projects and presets a posted replay loads, so a reader can run it: (the zip or
+    """Zip the models, projects and presets a posted replay loads (files, by name), so a reader can run it: (the zip or
     None, whether the issue's own files were left out). The issue's own files are already on the issue,
     so they are the first to go when the zip would be too large. Never a reporter's original (it may run
     a script), anything in the app's folders, or a file that names a post-processing script or holds
     something like a credential."""
     root = os.path.realpath(idir)
     own = os.path.join(root, "inputs") + os.sep
-    usable = []
-    for path in files:
+    usable = {}
+    for name, path in files.items():
         parts = os.path.relpath(path, root).split(os.sep)
-        if not path.lower().endswith(INPUT_EXT) or ".originals" in parts or "orca" in parts:
+        in_app = parts[0] == ".work" and "orca" in parts[2:3]  # .work/<run>/orca
+        if not name.lower().endswith(INPUT_EXT) or ".originals" in parts or in_app:
             continue
         reason = sanitize.file_has_script(path) or file_leaks(path)
         if reason:
-            common.log(f"not attaching {os.path.basename(path)}: {reason}")
+            common.log(f"not attaching {name}: {reason}")
             continue
-        usable.append(path)
-    left_out = False
-    if sum(map(os.path.getsize, usable)) > MAX_INPUTS:
-        left_out = any(p.startswith(own) for p in usable)
-        usable = [p for p in usable if not p.startswith(own)]
-    if not usable or sum(map(os.path.getsize, usable)) > MAX_INPUTS:
+        usable[name] = path
+    if sum(map(os.path.getsize, usable.values())) > MAX_INPUTS:
+        usable = {n: p for n, p in usable.items() if not p.startswith(own)}
+    left_out = any(p.startswith(own) for n, p in files.items() if n not in usable)
+    if not usable or sum(map(os.path.getsize, usable.values())) > MAX_INPUTS:
         return None, left_out
-    names = {}
-    for path in usable:  # the replay names each file by its base name, so the first of a name wins
-        names.setdefault(os.path.basename(path), path)
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
-        for name, path in names.items():
+        for name, path in usable.items():
             zf.write(path, name)
     return dest, left_out
+
+
+def artifacts_link(repo, run):
+    """The files kept with the run. The run's id may carry its attempt (123-2), which its page doesn't."""
+    return f"[this run's artifacts](https://github.com/{repo}/actions/runs/{str(run).split('-')[0]}#artifacts)"
 
 
 def comment_link(repo, number, request_id):
@@ -203,50 +272,55 @@ def comment_link(repo, number, request_id):
 
 
 def compose(record, verify, edir, idir, run, build, repo=None, number=None, commands=(), closes=False,
-            stays_open=True):
+            stays_open=True, fix=None, ruling=None):
     """(body, attachments) of the comment. Its ./name references become ./<run>-name, the files in
     evidence/, until post_comment has their addresses. closes: the issue closes on this result unless
     someone objects or answers (will_close), so the comment says so. stays_open: the issue is open, so an
-    out-of-scope comment may say that it stays so."""
+    out-of-scope comment may say that it stays so. fix: the merged pull request that fixes the bug in the
+    tested nightly (confirmed_fix), so the comment asks the reporter to try the nightly. ruling: the maintainer's
+    comment that says it works as designed (design), so this one opens with that."""
     status = record["status"]
     if status == "out_of_scope":
         return texts.out_of_scope(record.get("scope_reason"), stays_open), []
-    body = clean_text(record["comment"].strip())
-    kept, dropped = local_refs(body, edir, run)
-    for name in dropped:  # a reference to a file that isn't there would show as a broken image
-        body = re.sub(r"!?\[[^\]]*\]\(\./" + re.escape(name) + r"\)\n?", "", body)
-    for name in kept:
-        body = body.replace(f"](./{name})", f"](./{run}-{name})")
     # The replay and its recording are posted only when the check confirms them: one that doesn't show
     # the bug would mislead whoever runs or watches it.
     confirmed = status == "reproduced" and bool((verify or {}).get("verified"))
-    replay_path = os.path.join(edir, f"{run}-replay.json")
-    replay = published_replay(replay_path, idir) if confirmed else None
+    replay, used = published_replay(os.path.join(edir, f"{run}-replay.json"), idir, run) if confirmed else (None, {})
     block, inputs = "", None
     if replay and len(replay) < 30_000:
-        inputs, left_out = pack_inputs(replay_files(replay_path, idir), idir,
-                                       os.path.join(edir, f"{run}-replay-inputs.zip"))
+        inputs, left_out = pack_inputs(used, idir, os.path.join(edir, f"{run}-replay-inputs.zip"))
         files = ("put the files from the replay-inputs zip" + (" and the issue's own files" if left_out else "")
                  if inputs else "save the issue's files")
         block = ("<details><summary>replay.json (Action Replay, or <code>orca-slicer --run replay.json</code>; "
                  f"{files} next to it)</summary>\n\n```json\n" + replay.strip() + "\n```\n</details>")
-    body = body.replace(REPLAY_MARK, block) if REPLAY_MARK in body else (body + ("\n\n" + block if block else ""))
+    # Claude's text is cleaned in the two parts the replay goes between. Nothing is taken out of cleaned text without
+    # a space in its place, as what is around it could join into a mention, a link or a mark.
+    before, _, after = record["comment"].strip().partition(REPLAY_MARK)
+    room = MAX_BODY - len(block) - 5000  # for the endings, and the pictures' addresses
+    before = clean_text(before.rstrip())[:room]
+    after = clean_text(after.replace(REPLAY_MARK, " ").strip())[:room - len(before)]
+    (before, after), attachments = place_media((before, after), edir, run)
+    if ruling:
+        title, _, rest = before.partition("\n") if before.startswith("#") else ("", "", before)
+        before = "\n\n".join(p for p in (title, texts.works_as_designed(ruling), rest.strip()) if p)
+    body = "\n\n".join(p for p in (before, block, after) if p)
     handled = ""
     if commands and repo and number:
         links = ", ".join(f"[{i + 1}]({comment_link(repo, number, c)})" for i, c in enumerate(commands))
         handled = f"handled: {'request' if len(commands) == 1 else 'requests'} {links} · "
     footer = (f"<sub>orcamon · {build or 'nightly'} · {common.this_os()} {common.this_arch()} · {handled}"
               f"maintainers can rerun it with <code>/bot orcamon &lt;instructions&gt;</code></sub>")
-    body = body[:MAX_BODY - 2000] + "\n\n" + texts.ending(status, closes) + "\n\n" + footer
-    attachments = [os.path.join(edir, f"{run}-{n}") for n in dict.fromkeys(kept)]
+    body += f"\n\n{texts.fixed_in_nightly(fix)}" if fix else ""
+    body += "\n\n" + texts.ending(status, closes) + "\n\n" + footer
+    # The check says whether its recording may be posted: a file of that name alone doesn't.
     video = os.path.join(edir, f"{run}-repro.mp4")
-    video = video if confirmed and os.path.isfile(video) else None
+    video = video if confirmed and verify.get("video") and is_media(video) else None
     if inputs:
-        body += (f"\n\n**The files the replay uses** are in [this run's artifacts](https://github.com/{repo}/actions/"
-                 f"runs/{run}#artifacts), as `{os.path.basename(inputs)}` (GitHub asks you to sign in).")
+        body += (f"\n\n**The files the replay uses** are in {artifacts_link(repo, run)}, as "
+                 f"`{os.path.basename(inputs)}` (GitHub asks you to sign in).")
     if video:  # the text doesn't show it, so it goes after the last line
-        body += f"\n\n{RECORDING}\n"
-    attachments += [f for f in (video, inputs) if f]
+        body += RECORDING_END
+    attachments += [f for f in (video, inputs) if f]  # with_media looks for the recording after the pictures
     return body, attachments
 
 
@@ -256,59 +330,107 @@ def media_type(path):
     return report.MIME.get(os.path.splitext(path)[1].lower())
 
 
+def twice(ask, deadline):
+    """ask(), and once more after a pause when it fails for a reason that may pass, while there is time."""
+    try:
+        return ask()
+    except (github.GitHubError, OSError) as e:
+        status = getattr(e, "status", 0)
+        if (400 <= status < 500 and status not in (408, 429)) or time.monotonic() + UPLOAD_PAUSE_S > deadline:
+            raise
+        common.log(f"trying again: {' '.join(str(e).split())[:200]}")
+    time.sleep(UPLOAD_PAUSE_S)
+    return ask()
+
+
 def upload(repo, media):
-    """Upload the comment's screenshots and recordings: the address of each one GitHub took."""
+    """Upload the comment's screenshots and recordings: the address of each one GitHub took. A file that fails
+    for a passing reason, such as a server error, gets a second try."""
     token = os.environ.get("ORCAMON_UPLOAD_TOKEN")
     if not media:
         return {}
     if not token:
         common.log("no ORCAMON_UPLOAD_TOKEN: posting without the screenshots and recording")
         return {}
-    urls = {}
+    urls, deadline = {}, time.monotonic() + UPLOAD_BUDGET_S
     try:
-        repo_id = github.get(f"repos/{repo}")["id"]
-        for path in media:
-            try:
-                urls[path] = github.attach(repo_id, path, media_type(path), token)
-            except github.GitHubError as e:
-                hint = "; the token's account must be able to write to the repository" if e.status == 404 else ""
-                common.log(f"could not attach {os.path.basename(path)}: {' '.join(str(e).split())[:200]}{hint}")
+        repo_id = twice(lambda: github.get(f"repos/{repo}"), deadline)["id"]
     except (github.GitHubError, OSError) as e:
         common.log(f"could not attach the files: {' '.join(str(e).split())[:200]}")
+        return {}
+    for path in media:
+        if time.monotonic() > deadline:
+            common.log("the uploads took too long; the other files aren't attached")
+            break
+        try:
+            urls[path] = twice(lambda: github.attach(repo_id, path, media_type(path), token), deadline)
+        except (github.GitHubError, OSError) as e:
+            hint = "; the token's account must be able to write to the repository" if getattr(e, "status", 0) == 404 else ""
+            common.log(f"could not attach {os.path.basename(path)}: {' '.join(str(e).split())[:200]}{hint}")
     return urls
 
 
-def with_media(body, media, urls):
+def keep_unattached(media, urls):
+    """Put the files GitHub didn't take in a folder of their own, which the action keeps as an artifact of
+    the run: the runner's own copy goes with the job. The artifact is public and holds the whole folder, so it
+    is a new one, which Claude can't have put anything in. Returns the folder, or None when there are none or
+    they can't be kept: the comment goes up all the same."""
+    try:
+        missing = [path for path in media if path not in urls and is_media(path)]
+        if not missing:
+            return None
+        folder = tempfile.mkdtemp(prefix="unattached-", dir=common.home())
+        for path in missing:
+            shutil.copyfile(path, os.path.join(folder, os.path.basename(path)))
+        return folder
+    except OSError as e:
+        common.log(f"could not keep the files that weren't attached: {type(e).__name__}")
+        return None
+
+
+def with_media(body, media, urls, where=None):
     """The comment with each file's address in place of its ./name, and the files its text doesn't show
-    after the last line. What has no address is taken out, with a line saying so."""
+    after the last line. In place of what has no address goes a space, which can't join the text around it into
+    something else, and at the end a line that says so, and where to find it."""
+    if media and media[-1] not in urls:  # a body that ends for a recording has it as its last file (compose)
+        body = body.removesuffix(RECORDING_END)
     for path in media:
         name, url = os.path.basename(path), urls.get(path)
-        ref = r"!?\[([^\]]*)\]\(\./" + re.escape(name) + r"\)"
+        ref = REFERENCE + re.escape(name) + r"\)"
         video = media_type(path).startswith("video/")
         if not url:
-            body = re.sub(ref + r"\n?", "", body)
-            body = body.replace(RECORDING, "") if video else body
+            body = re.sub(ref, " ", body)
             continue
         shown = re.search(ref, body)
         if video:  # GitHub shows a player for an address that is a paragraph of its own
             body = re.sub(r"(?m)^[ \t]*" + ref + r"[ \t]*$", f"\n{url}\n", body)
-            body = re.sub(ref, lambda m: f"[{m.group(1) or name}]({url})", body)
+            body = re.sub(ref, lambda m: f"[{m.group(2) or name}]({url})", body)
         else:
-            body = body.replace(f"](./{name})", f"]({url})")
+            body = re.sub(ref, lambda m: f"{m.group(1)}({url})", body)
         if not shown:
             body = body.rstrip() + "\n\n" + (url if video else f"![{name}]({url})") + "\n"
     if len(urls) < len(media):
         body = body.rstrip() + ("\n\n<sub>" + ("Some of the" if urls else "The") +
-                                " bot's screenshots and recordings could not be attached this time.</sub>")
+                                " bot's screenshots and recordings could not be attached this time"
+                                + (f"; they are in {where} (GitHub asks you to sign in)" if where else "") + ".</sub>")
     return body
 
 
-def post_comment(repo, number, body, attachments):
-    """Post the comment with its screenshots and recordings; (its URL, whether all of them are in it). It
-    goes up without the ones GitHub doesn't take, so the result still reaches the issue."""
+def attach_media(repo, attachments, run):
+    """Upload the comment's screenshots and recordings, and keep with the run those GitHub doesn't take: (the
+    files, their addresses, where the kept ones are)."""
     media = [a for a in attachments if media_type(a)]
     urls = upload(repo, media)
-    return github.comment(repo, number, with_media(body, media, urls)).get("html_url"), len(urls) == len(media)
+    folder = keep_unattached(media, urls)
+    common.set_output("unattached", folder or "")
+    return media, urls, artifacts_link(repo, run) if folder else None
+
+
+def post_comment(repo, number, body, media, urls, where):
+    """Post the comment with what attach_media uploaded; (its URL, whether all files are in it). It goes up
+    without the ones GitHub didn't take, so the result still reaches the issue."""
+    body = with_media(body, media, urls, where)
+    return github.comment(repo, number, body).get("html_url"), len(urls) == len(media)
 
 
 # ---- integrity ---------------------------------------------------------------------------------------
@@ -363,15 +485,18 @@ def publish(number, run, repo, dry, result=None):
         react("-1")
         return 0
     build = os.environ.get("ORCAMON_BUILD")
-    try:
-        issue = github.get(f"repos/{repo}/issues/{number}")
-    except (github.GitHubError, OSError):
-        issue = None
-    fetched = hist.last(records, "fetch", run) or {}
-    closes = will_close(record, issue, repo, number, build, fetched.get("not_downloaded") or ())
-    add, remove = labels.for_status(record["status"], closes)
-    body, attachments = compose(record, verify, edir, idir, run, build, repo, number, commands, closes=closes,
-                                stays_open=is_open(issue))
+    issue = issue_now(repo, number)
+    missed = (hist.last(records, "fetch", run) or {}).get("not_downloaded") or ()
+    fix = confirmed_fix(record, repo, build)  # asked once: the notice, the label and the advice go together
+    by_design = design(record, repo)
+
+    def result_text(closes):
+        """(the comment, its files, the labels to add and to take off)"""
+        return (*compose(record, verify, edir, idir, run, build, repo, number, commands, closes=closes,
+                         stays_open=is_open(issue), fix=fix, ruling=record["ruled_in"] if by_design == "ruled" else None),
+                *labels.for_status(record["status"], closes, by_design))
+    closes = will_close(record, issue, repo, number, fix, missed)
+    body, attachments, add, remove = result_text(closes)
     reason = leaks(body)
     if reason:
         result["note"] = f"Not posting: {reason}"
@@ -393,7 +518,12 @@ def publish(number, run, repo, dry, result=None):
     # The replay's files go up as an artifact of the run, which the comment links to.
     common.set_output("replay_inputs", next((a for a in attachments if not media_type(a)), ""))
     try:
-        url, complete = post_comment(repo, number, body, attachments)
+        uploaded = attach_media(repo, attachments, run)
+        # The uploads can take minutes, in which the issue may have moved on.
+        if closes and not will_close(record, issue_now(repo, number), repo, number, fix, missed):
+            body, attachments, add, remove = result_text(False)
+            result.update(body=body, labels=add)
+        url, complete = post_comment(repo, number, body, *uploaded)
         current = [lbl["name"] for lbl in github.get(f"repos/{repo}/issues/{number}").get("labels", [])]
         labels.apply(repo, number, current, add, remove)
     except (github.GitHubError, OSError) as e:

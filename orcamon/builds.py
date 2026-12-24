@@ -258,10 +258,13 @@ def release(tag):
 
 
 def cleanup():
-    """Remove builds unused for ORCAMON_KEEP_BUILD_DAYS (7) days, but never the newest nightly."""
+    """Remove builds, and OrcaSlicer's sources (tools.source), unused for ORCAMON_KEEP_BUILD_DAYS (7) days, but
+    never the newest nightly."""
     latest = {(common.read_json(os.path.join(builds_dir(), f), {}) or {}).get("name")
               for f in (os.listdir(builds_dir()) if os.path.isdir(builds_dir()) else []) if f.startswith("latest-")}
-    gone = cache.cleanup("builds", common.env_int("ORCAMON_KEEP_BUILD_DAYS", 7), keep=latest)
+    days = common.env_int("ORCAMON_KEEP_BUILD_DAYS", 7)
+    gone = cache.cleanup("builds", days, keep=latest)
+    cache.cleanup("source", days)
     for name in gone:
         common.log(f"removed build {name}, unused for a while")
     return gone

@@ -1,13 +1,19 @@
 """The machine's cache, shared by every runner on it: locks, downloads, builds, and a run's setup."""
 
 import hashlib
+import http.client
 import http.server
+import io
 import json
 import os
 import shutil
+import subprocess
+import sys
+import tarfile
 import threading
 import time
 import unittest
+import urllib.request
 from unittest import mock
 
 from helpers import ROOT, TempHome, make_build
@@ -118,6 +124,20 @@ class CleanupTest(TempHome):
         cache.touch(new)
         self.assertEqual(cache.cleanup("builds", 7, keep={"v2.3.1"}), ["20261201-0000-aaaaaaa"])
         self.assertEqual(builds.available(), ["20261220-0000-bbbbbbb", "v2.3.1"])
+
+    def test_a_folder_another_runner_just_took_up_stays(self):
+        folder = cache.path("source", "abc")
+        os.makedirs(folder)
+        old = time.time() - 9 * 86400
+        os.utime(folder, (old, old))
+        lock = cache.lock
+
+        def taken_meanwhile(name, timeout=1800):  # the other runner had the lock, and touched the folder
+            cache.touch(folder)
+            return lock(name, timeout)
+        with mock.patch.object(cache, "lock", side_effect=taken_meanwhile):
+            self.assertEqual(cache.cleanup("source", 7), [])
+        self.assertTrue(os.path.isdir(folder))
 
     def test_builds_cleanup_keeps_the_newest_nightly(self):
         folder = make_build(self.cache, "20261201-0000-aaaaaaa")
@@ -253,8 +273,116 @@ class PrepareTest(TempHome):
                 self.assertIn("main.py", f.read())
 
 
-class ToolsTest(unittest.TestCase):
+class ToolsTest(TempHome):
     def test_gh_asset(self):
         self.assertEqual(tools.gh_asset("2.108.0", "Linux", "X64"), "gh_2.108.0_linux_amd64.tar.gz")
         self.assertEqual(tools.gh_asset("2.108.0", "macOS", "ARM64"), "gh_2.108.0_macOS_arm64.zip")
         self.assertEqual(tools.gh_asset("2.108.0", "Windows", "X64"), "gh_2.108.0_windows_amd64.zip")
+
+    def archive(self, dest, names):
+        """A source archive as GitHub makes it: everything in one folder."""
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with tarfile.open(dest, "w:gz") as t:
+            for name in names:
+                info = tarfile.TarInfo(f"OrcaSlicer-{'c' * 40}/{name}")
+                info.size = 1
+                t.addfile(info, io.BytesIO(b"x"))
+        return dest
+
+    def test_the_builds_source_is_fetched_once_and_only_what_claude_reads(self):
+        build = builds.Build(make_build(self.cache))
+        names = ["src/libslic3r/Print.cpp", "resources/profiles/Voron.json", "resources/images/x.png", "tests/data/a.obj",
+                 "README.md"]
+        with mock.patch.object(cache, "fetch", side_effect=lambda url, dest, **kw: self.archive(dest, names)) as fetch:
+            folder = tools.source(build)
+            self.assertEqual(tools.source(build), folder)
+        fetch.assert_called_once()
+        self.assertTrue(fetch.call_args.args[0].endswith(f"/OrcaSlicer/OrcaSlicer/tar.gz/{build.commit}"))
+        found = sorted(os.path.relpath(os.path.join(d, n), folder).replace(os.sep, "/")
+                       for d, _, files in os.walk(folder) for n in files if n != cache.USED)
+        self.assertEqual(found, ["resources/profiles/Voron.json", "src/libslic3r/Print.cpp", "tests/data/a.obj"])
+
+    def test_a_run_goes_on_without_the_source(self):
+        build = builds.Build(make_build(self.cache))
+        with mock.patch.object(cache, "fetch", side_effect=OSError("no network")):
+            self.assertIsNone(tools.source(build))
+        with mock.patch.object(cache, "fetch", side_effect=http.client.IncompleteRead(b"x")):
+            self.assertIsNone(tools.source(build))
+
+        def cut_short(url, dest, **kw):
+            whole = self.archive(dest, [f"src/{i}.cpp" for i in range(200)])
+            with open(whole, "r+b") as f:
+                f.truncate(os.path.getsize(whole) // 2)
+            return whole
+        with mock.patch.object(cache, "fetch", side_effect=cut_short):
+            self.assertIsNone(tools.source(build))
+        self.assertEqual(os.listdir(cache.path("source")) if os.path.isdir(cache.path("source")) else [], [])
+        build.commit = None  # a release
+        self.assertIsNone(tools.source(build))
+
+    def test_a_run_goes_on_without_the_python_libraries(self):
+        failed = subprocess.CompletedProcess([], 1, "", "no network")
+        with mock.patch.object(tools.subprocess, "run", return_value=failed) as run:
+            self.assertEqual(tools.python(), sys.executable)
+
+    def test_the_python_libraries_are_installed_once_and_complete(self):
+        os.environ.update(GH_TOKEN="x", GITHUB_ENV="/runner/env", GITHUB_OUTPUT="/runner/out", ORCAMON_RUN_ID="7")
+        started, go, ran, found = threading.Event(), threading.Event(), [], []
+
+        def run(cmd, **kw):
+            ran.append((cmd, kw["env"]))
+            started.set()
+            go.wait(10)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(tools.subprocess, "run", side_effect=run):
+            first = threading.Thread(target=lambda: found.append(tools.python()))
+            second = threading.Thread(target=lambda: found.append(tools.python()))
+            first.start()
+            started.wait(10)
+            second.start()
+            time.sleep(0.2)
+            self.assertEqual(found, [])  # the second runner waits for what the first is still installing
+            go.set()
+            first.join(10)
+            second.join(10)
+            self.assertEqual(len(ran), 3)  # venv, pip and the check, once
+            self.assertEqual(found[0], found[1])
+            self.assertTrue(found[0].startswith(self.cache))
+            tools.python()
+            self.assertEqual(len(ran), 3)  # nothing that is here already is run
+        for _, env in ran:
+            self.assertFalse({"GH_TOKEN", "GITHUB_ENV", "GITHUB_OUTPUT"} & set(env))
+            self.assertEqual(env["ORCAMON_MARK"], "7")
+
+
+class FakePrinterTest(TempHome):
+    """The stand-in printer of knowledge/recipes/printer-host.md, asked what OrcaSlicer asks a printer."""
+
+    def test_it_takes_an_upload_and_says_what_came(self):
+        script = os.path.join(ROOT, "knowledge", "recipes", "fake_printer.py")
+        log, saved = os.path.join(self.tmp, "printer.log"), os.path.join(self.tmp, "uploads")
+        printer = subprocess.Popen([sys.executable, "-I", script, "--port", "0", "--log", log, "--save", saved],
+                                   stdout=subprocess.PIPE, text=True)
+        try:
+            url = printer.stdout.readline().strip()
+            for path, key in (("/server/info", "result"), ("/api/version", "api")):
+                self.assertIn(key, self.get(url + path))
+            form = (b"--b1\r\nContent-Disposition: form-data; name=\"print\"\r\n\r\ntrue\r\n--b1\r\nContent-Disposition: "
+                    b"form-data; name=\"file\"; filename=\"../cube.gcode\"\r\n\r\nG28\r\nG1 X1\r\n--b1--\r\n")
+            req = urllib.request.Request(url + "/server/files/upload", form,
+                                         {"Content-Type": "multipart/form-data; boundary=b1"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                reply = json.load(r)
+            self.assertEqual((reply["item"]["path"], reply["print_started"]), ("cube.gcode", True))
+            with open(os.path.join(saved, "cube.gcode"), "rb") as f:
+                self.assertEqual(f.read(), b"G28\r\nG1 X1")
+            with open(log, encoding="utf-8") as f:
+                self.assertIn("POST /server/files/upload done: cube.gcode", f.read())
+        finally:
+            printer.kill()
+            printer.communicate()
+
+    @staticmethod
+    def get(url):
+        with urllib.request.urlopen(url, timeout=10) as r:
+            return json.load(r)

@@ -29,6 +29,7 @@ BOT_COMMAND = re.compile(r"^\s*/bot\s+orcamon\b", re.I)
 GATE_MODEL = "claude-haiku-5-5"
 OS_WORDS = {"linux": "Linux", "macos": "macOS", "mac os": "macOS", "osx": "macOS", "os x": "macOS", "mac": "macOS",
             "windows": "Windows", "win": "Windows"}
+NO_REASON = "Haiku gave no reason that can be shown"
 SCHEMA = {"type": "object", "properties": {"run": {"type": "boolean"}, "reason": {"type": "string"}},
           "required": ["run", "reason"]}
 
@@ -83,8 +84,8 @@ def prompt(issue):
 
 def parse_answer(stdout):
     """(run, reason) from `claude -p --output-format json` with a JSON schema, or None. The reason is one
-    clean line, as it goes to the public log and summary: a line starting with :: there is a command to
-    the runner."""
+    clean line, checked like a comment (texts.fit_reason), as it goes to the public log and summary: a line
+    starting with :: there is a command to the runner. Empty when it can't be shown."""
     try:
         result = json.loads(stdout)
     except ValueError:
@@ -99,7 +100,7 @@ def parse_answer(stdout):
             answer = None
     if not isinstance(answer, dict) or not isinstance(answer.get("run"), bool):
         return None
-    return answer["run"], " ".join(texts.clean_text(str(answer.get("reason") or "")).split())[:1000]
+    return answer["run"], texts.fit_reason(answer.get("reason"))
 
 
 def ask_haiku(issue):
@@ -141,7 +142,7 @@ def decide(event_name, payload, repo):
         if out["run"] and str(inputs.get("gate", "")).lower() == "true":
             run, reason = ask_haiku(issue)
             if not run:
-                out.update(run=False, reason=f"Haiku: not an app bug ({reason}); to run it anyway, untick "
+                out.update(run=False, reason=f"Haiku: not an app bug ({reason or NO_REASON}); to run it anyway, untick "
                                              "\"Check scope with Haiku first\"")
         return out
     if event_name == "issues":
@@ -157,7 +158,7 @@ def decide(event_name, payload, repo):
             out["reason"] = "the issue is closed"
         else:
             run, reason = ask_haiku(issue)
-            out.update(run=run, reason=reason, post=None if run else texts.out_of_scope(reason),
+            out.update(run=run, reason=reason or NO_REASON, post=None if run else texts.out_of_scope(reason),
                        os=choose_os(issue_oses(issue.get("body")), None, available_oses()))
         return out
     if event_name == "issue_comment":

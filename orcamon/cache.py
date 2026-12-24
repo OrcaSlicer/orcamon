@@ -1,7 +1,8 @@
 """The machine's cache, shared by every runner on it: builds, tools and downloads, each fetched once.
 
     <cache>/builds/<date>-<commit>/        a nightly, unpacked (builds.py)
-    <cache>/tools/                         gh, at a pinned version
+    <cache>/tools/                         gh, at a pinned version; the Python for Claude's scripts
+    <cache>/source/<commit>/               OrcaSlicer's source at a nightly's commit
     <cache>/downloads/<hash of url>/       issue attachments, as uploaded
     <cache>/skills/                        the orcaslicer-mcp-skills skill, by commit
     <cache>/locks/                         one lock file per thing being fetched
@@ -163,7 +164,8 @@ def last_used(folder):
 def cleanup(kind, keep_days, keep=(), now=None):
     """Remove the folders under <cache>/<kind> unused for keep_days days, but for those named in keep.
     A folder in use is skipped: each removal holds that folder's lock, which users take while they
-    start it, and Windows refuses to delete a running program anyway. Returns the names removed."""
+    start it, and Windows refuses to delete a running program anyway. Its last use is read again under the
+    lock, as another runner may have taken the folder up meanwhile. Returns the names removed."""
     base = path(kind)
     if keep_days <= 0 or not os.path.isdir(base):
         return []
@@ -175,6 +177,8 @@ def cleanup(kind, keep_days, keep=(), now=None):
             continue
         try:
             with lock(f"{kind}-{name}", timeout=1):
+                if last_used(folder) >= cutoff:
+                    continue
                 common.rmtree(folder)
         except OSError:
             continue
