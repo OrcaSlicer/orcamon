@@ -28,7 +28,7 @@ from . import builds, cache, common, github, texts
 
 RESERVED = {"trigger", "fetch", "run_start", "guard", "verify", "run_end", "published"}
 MAX_LINE = 100_000
-MAX_COMMENT = 60_000
+MAX_COMMENT = 20_000  # a comment is a few lines and a table or two
 FIXABLE = ("cannot_test_here", "needs_info", "not_reproduced")  # the statuses fixed_by goes with
 MAY_BE_INTENDED = re.compile(r"\bmay be (?:intended|intentional|by design)\b", re.I)
 
@@ -184,7 +184,7 @@ def ruling_problems(record):
         return []
     return ["ruled_in must link the comment in which an owner, a member or a collaborator says that this is by design, "
             f"such as https://github.com/{common.repo()}/issues/1#issuecomment-2, and GitHub doesn't confirm this one: use "
-            "by_design possible, and don't say in the comment that a maintainer has ruled"]
+            "by_design possible"]
 
 
 def claude_record_problems(record):
@@ -202,7 +202,8 @@ def claude_record_problems(record):
     if status == "out_of_scope" and len(reason) > texts.MAX_REASON:
         problems.append(f"scope_reason is {len(reason)} characters long, and the bot posts at most "
                         f"{texts.MAX_REASON}: shorten it")
-    if status == "needs_info" and record.get("fixed_by") and len(record.get("missing_info") or []) > 1:
+    asked = record.get("missing_info")
+    if status == "needs_info" and record.get("fixed_by") and isinstance(asked, list) and len(asked) > 1:
         problems.append("with fixed_by the bot asks the reporter to try the nightly, which is one of the two things a "
                         "comment may ask for: leave one thing in missing_info")
     if status == "reproduced":

@@ -82,7 +82,7 @@
     },
     "ruled_in": {
       "type": "string",
-      "description": "Required for by_design ruled: the link to the comment in which an owner, a member or a collaborator of the repository says that it is by design, https://github.com/OrcaSlicer/OrcaSlicer/issues/<n>#issuecomment-<id>. GitHub is asked who wrote it."
+      "description": "Required for by_design ruled: the link to the comment in which an owner, a member or a collaborator of the repository says that it is by design, https://github.com/OrcaSlicer/OrcaSlicer/issues/<n>#issuecomment-<id>. GitHub is asked who wrote it, and the bot then opens its comment with that link."
     },
     "tested_with": {
       "enum": [

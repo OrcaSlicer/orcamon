@@ -166,7 +166,7 @@ OrcaSlicer's pop-ups show full paths, which in the run's own folder have the run
 name. So the check works on copies in a new folder under `/tmp` (on Windows, under `ProgramData`): the app's
 data folder, the replay with its paths rewritten, and the files it uses. The folder is removed afterwards.
 
-The recording isn't kept when the replay still names a path in the run's folder or the account's, when a pop-up
+The recording isn't posted when the replay still names a path in the run's folder or the account's, when a pop-up
 shows one at its end, or when OrcaSlicer can't say. A path that a script in the replay puts together itself,
 and whose pop-up is gone by then, would get past that.
 
@@ -209,8 +209,9 @@ whether the bug still happens there. Whether that pull request is about this bug
 GitHub can't confirm.
 
 `bot_may_be_intended` without `bug` takes a link to a comment by an owner, a member or a collaborator, as GitHub
-marks its author. What the comment says is, again, Claude's reading. When the link can't be confirmed, the bug
-counts as one that may be intended, and `bug` stays.
+marks its author. `publish` then opens the bot's comment with that link. What the maintainer's comment says is,
+again, Claude's reading. When the link can't be confirmed, the bug counts as one that may be intended: `bug`
+stays, and the bot's comment names no ruling.
 
 A comment that needs information asks for two things at most, trying the nightly included; `hist-append` refuses
 a record with more.
@@ -277,10 +278,14 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   publish gets it. It should be a fine-grained token for this repository with only Issues read and write.
 - **What the cache shares:** Claude can write to the machine's cache, so a misled run could change the build, the
   source or the Python that later runs use. Only the triage step runs any of them. It has no GitHub token that
-  can write, they don't get the runner's step files, and whatever carries the run's mark is ended with it.
-- **Files the bot posts:** Claude names its screenshots, so publish takes only a file of its own (no link) that is
-  the kind of picture or video its name says, without anything like a credential. The files kept as an artifact
-  when GitHub doesn't take them are copied to a new folder first.
+  can write, they don't get the runner's step files, and on Linux whatever carries the run's mark is ended with it. macOS
+  and Windows have no such mark to find a process by: there it is ended with its process group, or by the
+  runner after the job.
+- **Files the bot posts:** Claude names its screenshots, so publish takes only a file of its own (no link), up to
+  50 MB, that starts like the kind of picture or video its name says, with nothing that reads like a credential in
+  its bytes. That stops a mistake, not a file made to hide something. The check's recording goes up only when
+  `verify` says that it may. The files kept as an artifact when GitHub doesn't take them are copied to a new
+  folder first. A replay that names a path of the machine isn't posted.
 - **What remains:** a run could plant code somewhere else that `publish` runs, such as the runner's
   Python. That would let it post or label as the bot for the minute before the job's token expires, and
   as the upload token's owner until that one expires or is revoked. Neither token has the `contents`
@@ -290,7 +295,8 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   headless screen and Chrome from starting, and a run has no one to approve a command outside it. Use
   an account without personal logins, as GitHub advises for any self-hosted runner.
 - **What posts:** links only to OrcaSlicer's GitHub, no @mentions (an `@` stays as it is only in code, which is
-  posted as an HTML element that GitHub reads no mention in), none of the marks that close an
+  posted as an HTML element that GitHub reads no mention in; not in an indented code block, nor in a comment with
+  any but the simplest HTML), none of the marks that close an
   issue, and nothing that looks like a credential. Haiku's reason for turning an issue away goes through
   the same checks. Public logs carry status lines only: no issue text, transcripts or tokens. The run's
   summary, public too, also shows the comment and Claude's summary of its run, both cleaned and checked

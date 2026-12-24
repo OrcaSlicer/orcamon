@@ -12,6 +12,7 @@ pop-up shows one at its end, or when OrcaSlicer can't say.
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -77,43 +78,43 @@ def strings(value, change):
 def move_replay(replay, rdir, folder):
     """Copy the replay into folder, with the files it uses and every path into the issue's folder pointing to
     the copies: OrcaSlicer shows the paths it is given. Returns the copy's path."""
-    idir, moved = os.path.dirname(os.path.dirname(rdir)), os.path.join(folder, "issue")
+    idir = os.path.dirname(os.path.dirname(rdir))
+    moved = f"{folder}/issue".replace("\\", "/")  # a slash works on every OS, also inside a script's strings
     roots = {idir, os.path.realpath(idir)}
-    roots |= {r.replace(os.sep, "/") for r in roots}
+    roots |= {r.replace(os.sep, "/") for r in roots} | {r.replace("\\", "\\\\") for r in roots}
+    roots = sorted(roots, key=len, reverse=True)
 
     def change(text):
-        text = text.replace("${replay_dir}", rdir)
-        for root in sorted(roots, key=len, reverse=True):
+        for root in roots:
             text = text.replace(root, moved)
         return text
-    replay = strings(replay, change)
-    text = json.dumps(replay, ensure_ascii=False)
-    for top in (os.path.join(idir, "inputs"), rdir):
-        for parent, dirs, files in os.walk(top):
-            dirs[:] = [d for d in dirs if d not in (".originals", "orca")]
-            there = os.path.join(moved, os.path.relpath(parent, idir))
-            os.makedirs(there, exist_ok=True)  # a replay may write there, too
-            for name in files:
-                if json.dumps(name, ensure_ascii=False)[1:-1] in text:
-                    shutil.copyfile(os.path.join(parent, name), os.path.join(there, name))
-    path = os.path.join(moved, os.path.relpath(rdir, idir), "replay.json")
-    common.write_json(path, replay)
+
+    def bring(text):
+        """Make each path in text that is in the issue's folder exist in the copy: its file, or the folder the
+        replay may write it to."""
+        inside = "|".join(map(re.escape, roots))
+        for path in {text} | set(re.findall(rf"(?:{inside})[^\"'\n]*", text)):
+            there = change(path)
+            if there == path or not os.path.normpath(there).startswith(os.path.normpath(moved) + os.sep):
+                continue
+            os.makedirs(there if os.path.isdir(path) else os.path.dirname(there), exist_ok=True)
+            private = os.path.realpath(path).startswith(os.path.join(os.path.realpath(rdir), "orca") + os.sep)
+            if os.path.isfile(path) and not private:  # orca/ holds the app's data and its session
+                shutil.copyfile(path, there)
+        return text
+    replay = guard.expand(replay, rdir, {})
+    variables = replay["vars"] if isinstance(replay.get("vars"), dict) else {}
+    strings(guard.expand(replay, None, variables), bring)
+    path = f"{moved}/{os.path.relpath(rdir, idir)}/replay.json".replace("\\", "/")
+    common.write_json(path, strings(replay, change))
     return path
-
-
-def names_machine(text):
-    """Whether text holds a path in this run's folder or in the account's, however it is written."""
-    def plain(s):
-        return s.replace("\\", "/").replace("//", "/").casefold()
-    own = (common.home(), os.path.realpath(common.home()), os.path.expanduser("~"))
-    return any(len(p) > 1 and plain(p) in plain(text) for p in own)
 
 
 def shows_machine(env):
     """Whether a pop-up on OrcaSlicer's screen shows such a path; yes, too, when it can't say."""
     rc, stdout, _ = _harness(["call", "app_state", "{}"], env, 60)
     notes = (_json_prefix(stdout) or {}).get("notifications") if rc == 0 else None
-    return not isinstance(notes, list) or names_machine(json.dumps(notes, ensure_ascii=False))
+    return not isinstance(notes, list) or common.names_machine(json.dumps(notes, ensure_ascii=False))
 
 
 def finish_recording(env):
@@ -154,9 +155,12 @@ def run(rdir, build, mark):
         for key, name in media.items():
             if os.path.isfile(os.path.join(rdir, name)):
                 if may_post:
-                    out[key] = name
+                    out[key] = name  # publish posts only what is named here
                 else:
-                    os.unlink(os.path.join(rdir, name))
+                    try:
+                        os.unlink(os.path.join(rdir, name))
+                    except OSError:
+                        common.log(f"verify: {name} couldn't be removed; it isn't posted")
         if folder:
             log = os.path.join(rdir, "orca", "verify-datadir", "log")  # what triage keeps of the check's app
             shutil.rmtree(log, ignore_errors=True)
@@ -176,7 +180,7 @@ def _check(rdir, build, mark, replay, path, datadir, out):
     os.makedirs(orca, exist_ok=True)
     env = dict(app.app_env(os.path.join(orca, "verify-session.json")), ORCAMON_MARK=mark)
     # A pop-up can come and go during the replay, so a recording of one that names such a path isn't posted.
-    named, clean = names_machine(json.dumps(common.read_json(path), ensure_ascii=False)), False
+    named, clean = common.names_machine(json.dumps(common.read_json(path), ensure_ascii=False)), False
     try:
         p = app.launch(build, datadir, env)
         if p.returncode != 0:

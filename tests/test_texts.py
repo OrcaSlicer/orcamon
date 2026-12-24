@@ -1,3 +1,4 @@
+import html
 import os
 import re
 import unittest
@@ -52,21 +53,24 @@ class ChecksTest(unittest.TestCase):
                      "<div>\n`@reporter`\n</div>", "| `a | @reporter` |", " ```\n\n```\n@reporter\n\n```",
                      "\\<code>@reporter</code>", "<![CDATA[<code>@reporter</code>]]>", "<?<code>@reporter</code>?>",
                      "<!X <code>@reporter</code>>", "<!-- <code> -->@reporter</code>", "<code>\n\n@reporter</code>",
+                     "@&#114;eporter", "&#64;&#x72;eporter", "&#[64](https://x.y);reporter", "@[](https://x.y)reporter",
                      "&#64;reporter", "&#x40;reporter", "&commat;reporter", "<code>x</code>@reporter"):
             left = safe.sub("", texts.clean_text(text))
-            self.assertNotRegex(left, r"(?<![A-Za-z0-9])@[A-Za-z0-9]", text)
-            self.assertNotRegex(left, r"&(#64|#x40|commat)", text)
+            self.assertNotRegex(html.unescape(left), r"(?<![A-Za-z0-9])@[A-Za-z0-9]", text)
 
     def test_an_outside_link_written_with_entities_is_taken_out(self):
-        for text in ("[x](https:&#47;&#47;evil.example)", "https&colon;//evil.example", "www&period;evil.example/x"):
+        for text in ("https:&#[47](https://x.y);/evil.example", "[x](https:&#47;&#47;evil.example)", "https&colon;//evil.example", "www&period;evil.example/x"):
             self.assertNotIn("evil", texts.clean_text(text), text)
 
     def test_a_credential_written_with_entities_is_found(self):
         self.assertIn("credential", texts.leaks("`ghp&#95;" + "a" * 36 + "`"))
 
+    def test_a_credential_a_link_split_is_found(self):
+        self.assertEqual(texts.fit_reason("It has ghp_" + "a" * 10 + "[aaa](https://x.y)" + "a" * 23 + " in it."), "")
+
     def test_the_closing_marks_are_the_bots_alone(self):
         self.assertEqual(texts.clean_text(f"a{labels.CLOSE_MARK}b<!--orcamon:needs_info-->c<!-- replay -->"),
-                         "abc<!-- replay -->")
+                         "a b c<!-- replay -->")
 
     def test_the_read_only_token_is_never_posted(self):
         with mock.patch.dict(os.environ, ORCAMON_READ_TOKEN="read-only-value-123"):

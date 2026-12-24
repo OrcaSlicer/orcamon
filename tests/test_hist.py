@@ -91,6 +91,7 @@ class HistTest(TempHome):
         # The bot itself asks the reporter to try the nightly that has the fix.
         self.assertIn("leave one thing", hist.claude_record_problems(dict(record, missing_info=["a", "b"], fixed_by=5))[0])
         self.assertEqual(hist.claude_record_problems(dict(record, missing_info=["a"], fixed_by=5)), [])
+        self.assertIn("must be an array", hist.claude_record_problems(dict(record, missing_info=3, fixed_by=5))[0])
         self.assertIn("at least 1", hist.claude_record_problems(dict(record, missing_info=["a"], fixed_by=0))[0])
 
     def test_a_reproduced_bug_that_may_be_intended_is_recorded_as_such(self):

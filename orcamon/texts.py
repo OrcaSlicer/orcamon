@@ -19,11 +19,11 @@ MAX_REASON = 300
 # ---- checks --------------------------------------------------------------------------------------
 
 def _spelled_out(text):
-    """text with the HTML entities for @ : / and . replaced by the characters: GitHub reads a mention or a link
-    in them all the same."""
+    """text with the HTML entities for letters, digits and @ : / . replaced by the characters: GitHub reads a
+    mention or a link in them all the same."""
     def char(m):
         c = html.unescape(m.group(0).rstrip(";") + ";")
-        return c if c in "@:/." else m.group(0)
+        return c if c in "@:/." or (c.isascii() and c.isalnum()) else m.group(0)
     return re.sub(r"&(?:#\d+|#[xX][0-9a-fA-F]+|commat|colon|sol|period);?", char, text)
 
 
@@ -55,20 +55,24 @@ def without_mentions(text):
     return "".join(part if i % 2 else MENTION.sub("@\u200b", part) for i, part in enumerate(parts))
 
 
-def clean_text(text):
+def clean_text(text, limit=None):
     """No @mentions (nobody gets pinged by the bot), links only to OrcaSlicer's GitHub, and none of the
-    bot's own hidden marks, which decide whether an issue closes."""
-    text = re.sub(r"<!--\s*orcamon:.*?-->", "", _spelled_out(text), flags=re.S)
-
+    bot's own hidden marks, which decide whether an issue closes. What is taken out can leave its neighbours
+    as a new link or mark, so this repeats until nothing changes; the mentions come last. limit: the most
+    characters to return. A text that would get longer loses its end, and its code isn't kept copyable."""
     def md_link(m):
         return m.group(0) if ALLOWED_LINK.match(m.group(2)) else m.group(1)
-    text = re.sub(r"\[([^\]\n]*)\]\((https?://[^)\s]+)\)", md_link, text)
 
     def bare(m):
         url = m.group(0).rstrip(".,;:!?")
         return m.group(0) if ALLOWED_LINK.match(url) else "(link removed)" + m.group(0)[len(url):]
-    # Last, as taking a link out changes what the Markdown around it means.
-    return without_mentions(ADDRESS.sub(bare, text))
+    before = None
+    while text != before:
+        before = text
+        text = re.sub(r"\[([^\]\n]*)\]\((https?://[^)\s]+)\)", md_link, _spelled_out(text))
+        text = re.sub(r"<!--\s*orcamon:.*?-->", " ", ADDRESS.sub(bare, text), flags=re.S)
+    out = without_mentions(text)
+    return out if limit is None or len(out) <= limit else MENTION.sub("@\u200b", text)[:limit]
 
 
 def leaks(text):
@@ -95,7 +99,8 @@ def fit_reason(text):
         return ""
     if len(text) > MAX_REASON:
         text = text[:max((m.end() for m in re.finditer(r"[.!?](?=\s)", text[:MAX_REASON + 1])), default=0)]
-    return clean_text(text)
+    text = clean_text(text)
+    return "" if leaks(text) else text  # a link taken out can put a credential together
 
 
 def out_of_scope(reason, stays_open=True):
@@ -109,6 +114,11 @@ def out_of_scope(reason, stays_open=True):
             + ("The issue stays open for the maintainers. " if stays_open else "") +
             "If something in the app is misbehaving, reply with what goes wrong, and a maintainer can run the bot "
             "again.")
+
+
+def works_as_designed(comment_url):
+    """What a comment opens with when GitHub confirms that a maintainer wrote the ruling at comment_url."""
+    return f"**This works as designed**, as a maintainer explained [here]({comment_url})."
 
 
 def fixed_in_nightly(fix):

@@ -277,8 +277,9 @@ of your work dir.
   is the settings doing what they say: say in the comment that it may be by design, and why, set
   `"by_design":"possible"` in your record, and let the maintainers judge. When a maintainer has said already
   that it is by design (someone the thread marks as member, owner or collaborator), set
-  `"by_design":"ruled"` and `ruled_in` to the link to their comment (`issue.md` gives each comment's id),
-  open the comment with that and who said so, and leave out that a maintainer can judge: they have. A line in
+  `"by_design":"ruled"` and `ruled_in` to the link to their comment (`issue.md` gives each comment's id).
+  The bot then opens the comment with "This works as designed, as a maintainer explained here", once GitHub
+  confirms who wrote it, so don't write that a maintainer has ruled, nor that one can judge. A line in
   `knowledge/` names the issue it comes from: link the maintainer's comment there, or use `possible`. Never write "could not reproduce" over a body that says it happened.
 - `not_reproduced`: you believe you had all it takes and it still didn't happen, so it is most likely
   fixed already or works as intended. The issue closes 3 days later, so **all** of these must hold:

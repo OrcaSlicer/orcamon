@@ -163,6 +163,15 @@ def without(env, names):
     return {k: v for k, v in env.items() if k not in names}
 
 
+def names_machine(text):
+    """Whether text holds a path in this run's folder or in the account's, however it is written: with either
+    slash, doubled as in code or JSON, or in another case."""
+    def plain(s):
+        return re.sub(r"[\\/]+", "/", s).casefold()
+    own = (home(), os.path.realpath(home()), os.path.expanduser("~"))
+    return any(len(p) > 1 and plain(p) in plain(text) for p in own)
+
+
 # ---- time ----------------------------------------------------------------------------------------
 
 def utcnow():
