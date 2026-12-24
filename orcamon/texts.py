@@ -110,8 +110,8 @@ def out_of_scope(reason, stays_open=True):
     return (f"{labels.RESULT_MARK}\n### 🤖 orcamon: not a bug the bot can test\n\n{reason}\n\n"
             "The bot only tests bugs in the OrcaSlicer app, so it didn't run this one. "
             + ("The issue stays open for the maintainers. " if stays_open else "") +
-            "If something in the app is misbehaving, reply with what goes wrong, and a maintainer can run the bot "
-            "again.")
+            "If something in the app is misbehaving, reply with what goes wrong, and "
+            + ("the bot will look again." if stays_open else "a maintainer can run the bot again."))
 
 
 def works_as_designed(comment_url):
@@ -134,9 +134,9 @@ def ending(status, closes):
     if status == "needs_info":
         return (f"{labels.NEEDS_INFO_MARK}\nThis issue will be closed automatically in {labels.NEEDS_INFO_DAYS} days "
                 "if there is no reply.\n\n"
-                "- To keep it open, reply or edit the issue, ideally with what's asked for above.\n"
+                "- To keep it open, reply, ideally with what's asked for above.\n"
                 "- If you can't provide it, say so, and the issue stays open.")
     return (f"{labels.CLOSE_MARK}\nThis issue will be closed automatically in {labels.CLOSE_DAYS} days.\n\n"
             "- If you agree, 👍 this comment.\n"
-            "- To keep it open, 👎 this comment or reply, ideally with a project file or the steps that show "
-            "the problem.")
+            "- To keep it open, 👎 this comment or reply. With a project file or the steps that show the problem, "
+            "the bot will try again.")

@@ -7,9 +7,14 @@ because each run gathers its requests from the thread, not from the event that s
   command    each `/bot orcamon …` comment from someone with write access (checked again here), up to
              ORCAMON_REQUEST_MAX_AGE_DAYS (14) old
   dispatch   a run started from the Actions page, with its instructions
+  reply      the reporter's comment that started this run, which the gate found something to do in
 
 A request is handled once a `published` record lists it (the comment was posted, or written in a dry
 run). A request whose run failed stays unhandled, so the next run takes it.
+
+A reply is different, as every run reads the whole thread: only the event's own comment makes one, and not
+when an earlier run has read it, when the bot has reproduced the bug meanwhile, or when replies have started
+ORCAMON_MAX_REPLY_RUNS (3) runs on the issue already. Its text is never an instruction.
 """
 
 import datetime as dt
@@ -24,6 +29,31 @@ def handled_ids(records):
         if r.get("type") == "published":
             out.update(str(i) for i in r.get("handled") or [])
     return out
+
+
+def read_by_a_run(records, comment_id):
+    """Whether a run that posted its result had read this comment."""
+    posted = {r.get("run") for r in records if r.get("type") == "published"}
+    return any(comment_id in (r.get("new_or_edited_comments") or []) for r in records
+               if r.get("type") == "fetch" and r.get("run") in posted)
+
+
+def reply_request(records, issue, comment):
+    """The request of a reporter's comment, or None when it starts no run."""
+    user = comment.get("user") or {}
+    if user.get("type") == "Bot" or user.get("login") != (issue.get("user") or {}).get("login"):
+        return None
+    runs = {r.get("run") for r in records if r.get("type") == "trigger" and r.get("kind") == "reply"}
+    why_not = gate.takes_no_replies(issue)
+    if not why_not and read_by_a_run(records, comment["id"]):
+        why_not = "an earlier run has read it"
+    if not why_not and len(runs) >= common.env_int("ORCAMON_MAX_REPLY_RUNS", 3):
+        why_not = f"replies have started {len(runs)} runs already"
+    if why_not:
+        common.log(f"the reporter's comment starts no run: {why_not}")
+        return None
+    return {"id": f"reply-{comment['id']}", "kind": "reply", "by": user.get("login"),
+            "created_at": comment.get("created_at"), "url": comment.get("html_url"), "instructions": ""}
 
 
 def gather(records, issue, comments, repo, event_name, payload, run, roles=None):
@@ -56,6 +86,10 @@ def gather(records, issue, comments, repo, event_name, payload, run, roles=None)
         out.append({"id": f"dispatch-{run}", "kind": "dispatch", "by": (payload.get("sender") or {}).get("login"),
                     "created_at": common.iso(common.utcnow()),
                     "instructions": (inputs.get("instructions") or "").strip() or "(none: run the issue again)"})
+    comment = payload.get("comment") or {}
+    if event_name == "issue_comment" and str(comment.get("id")) not in done | {r["id"] for r in out}:
+        reply = reply_request(records, issue, comment)
+        out += [reply] if reply else []
     out.sort(key=lambda r: r.get("created_at") or "")
     return out
 

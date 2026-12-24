@@ -31,7 +31,7 @@ import zipfile
 from . import builds, common, conversation, gate, github, hist, labels, prepare, report, sanitize, texts
 from .texts import clean_text, leaks
 
-STATUSES = ("out_of_scope", "cannot_test_here", "needs_info", "reproduced", "not_reproduced", "error")
+STATUSES = ("out_of_scope", "cannot_test_here", "needs_info", "reproduced", "not_reproduced", "answered", "error")
 # What a file of each kind has near its start, and where.
 MAGIC = {".png": (0, b"\x89PNG\r\n"), ".jpg": (0, b"\xff\xd8\xff"), ".jpeg": (0, b"\xff\xd8\xff"), ".gif": (0, b"GIF8"),
          ".webp": (8, b"WEBP"), ".webm": (0, b"\x1aE\xdf\xa3"), ".mp4": (4, b"ftyp"), ".mov": (4, b"ftyp")}
@@ -63,7 +63,8 @@ def validate(record):
     if status not in ("out_of_scope", "error"):
         if not isinstance(record.get("summary"), str):
             problems.append("summary must be a string")
-        if not isinstance(record.get("comment"), str) or not record["comment"].strip():
+        said = record.get("comment") or ""
+        if not isinstance(said, str) or (status != "answered" and not said.strip()):
             problems.append("comment must hold the comment to post")
     return problems
 
@@ -479,7 +480,7 @@ def publish(number, run, repo, dry, result=None):
         react("-1")
         return 1
     verify = hist.last(records, "verify", run) or {}
-    if record["status"] == "error":
+    if record["status"] == "error" or not str(record.get("comment") or record.get("scope_reason") or "").strip():
         result["note"] = "Nothing to post"
         common.log(f"status {record['status']}: nothing to post")
         react("-1")

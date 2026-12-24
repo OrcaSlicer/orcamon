@@ -9,6 +9,7 @@ most. The retrospective (`/orcamon-retro`) maintains it; maintainers teach it wi
 - `mcp.md`: driving OrcaSlicer through its MCP server: call forms that work, waits, dialogs, pitfalls.
 - `orca.md`: facts about OrcaSlicer: settings, the slicing pipeline, common bug classes.
 - `limits.md`: what a run can't reproduce on its runner, and how to say so.
+- `test-builds.md`: how a reporter gets and installs the nightly or a pull request's test build, per system.
 - `recipes/`: replay snippets that worked, one file per recipe.
   - `recipes/gcode-check.md`: check the exported G-code inside a replay.
   - `recipes/printer-host.md`: uploads, the send dialog and the Device tab without a printer, with the

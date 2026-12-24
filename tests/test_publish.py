@@ -30,6 +30,9 @@ class PublishTextTest(unittest.TestCase):
         self.assertTrue(publish.validate(None))
         self.assertTrue(publish.validate({"status": "maybe"}))
         self.assertTrue(publish.validate(dict(ok, comment="")))  # nothing to post
+        self.assertEqual(publish.validate({"status": "answered", "summary": "only thanks"}), [])  # needs no comment
+        for status in ("reproduced", "answered"):
+            self.assertTrue(publish.validate(dict(ok, status=status, comment=5)))
         self.assertTrue(publish.validate({"status": "out_of_scope"}))  # needs a scope_reason
         self.assertEqual(publish.validate({"status": "out_of_scope", "scope_reason": "feature request"}), [])
 
@@ -571,6 +574,23 @@ class PublishMainTest(TempHome):
         rec = self.published()
         self.assertEqual((rec["comment_url"], rec["handled"]), ("https://github.com/x#c", ["opened", "111"]))
         self.assertIn("Need the 3MF", rec["body"])
+
+    def test_an_answer_keeps_the_labels_and_closes_nothing(self):
+        claude_record(42, "7", status="answered", comment="### 🤖 orcamon: about your question\n\nUnder Help.")
+        issue = {"state": "open", "labels": [{"name": "bot_cant_reproduce"}]}
+        with mock.patch.object(publish, "post_comment", return_value=("https://github.com/x#c", True)) as post, \
+                mock.patch.object(github, "get", return_value=issue), mock.patch.object(github, "react"), \
+                mock.patch.object(labels, "apply") as apply:
+            self.assertEqual(publish.main([]), 0)
+        self.assertIn("Under Help.\n\n" + labels.RESULT_MARK, post.call_args[0][2])
+        apply.assert_called_once_with("OrcaSlicer/OrcaSlicer", 42, ["bot_cant_reproduce"], [], [])
+
+    def test_an_answer_with_nothing_to_say_posts_nothing(self):
+        for comment in (None, " \n"):
+            claude_record(42, "7", status="answered", comment=comment)
+            with mock.patch.object(publish, "post_comment") as post, mock.patch.object(github, "react"):
+                self.assertEqual(publish.main([]), 0)
+            post.assert_not_called()
 
     def publish_on(self, issue, **record):
         """Publish a record on issue; (the comment, the labels added, the labels taken off)."""

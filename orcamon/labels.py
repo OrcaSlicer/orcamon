@@ -12,6 +12,8 @@ RESULT_MARK is any result that closes nothing. The marks, labels and days must c
 together.
 """
 
+import re
+
 from . import github
 
 VERIFIED = "bot_verified"
@@ -37,6 +39,18 @@ CLOSE_DAYS = 3
 NEEDS_INFO_MARK = "<!-- orcamon:needs_info -->"
 NEEDS_INFO_DAYS = 7
 RESULT_MARK = "<!-- orcamon:result -->"
+ANY_MARK = re.compile(r"<!-- orcamon:\w+ -->")
+
+
+def last_result(comments):
+    """The index of the bot's latest result among an issue's comments, oldest first; None without one."""
+    return max((i for i, c in enumerate(comments) if (c.get("user") or {}).get("type") == "Bot"
+                and ANY_MARK.search(c.get("body") or "")), default=None)
+
+
+def names(issue):
+    """The names of an issue's labels."""
+    return [lbl.get("name", "") for lbl in issue.get("labels") or []]
 
 
 def for_status(status, closes=False, by_design=None):

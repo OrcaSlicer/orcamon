@@ -78,6 +78,16 @@ class HistTest(TempHome):
             hist.claude_record_problems({**base, "classification": "gui"})))
         self.assertEqual(hist.claude_record_problems(dict(base, status="error", extra="kept")), [])
 
+    def test_an_answer_takes_an_earlier_verdict(self):
+        answer = json.dumps({"type": "claude", "status": "answered", "classification": "question", "summary": "how to",
+                             "comment": "### 🤖 orcamon\n\nUnder Help."})
+        for kind, code in (("reply", 0), ("command", 0), ("opened", 1)):
+            hist.append(self.path(), {"type": "trigger", "kind": kind}, common.current_run())
+            with mock.patch("sys.stderr", io.StringIO()):
+                self.assertEqual(hist.cli_append([self.path(), answer]), code, kind)
+        self.assertEqual(hist.claude_record_problems({"type": "claude", "status": "answered", "classification": "other",
+                                                      "summary": "only thanks"}), [])  # nothing to say
+
     def test_needs_info_says_what_is_missing(self):
         rec = {"type": "claude", "status": "needs_info", "classification": "bug", "summary": "s", "comment": "c"}
         self.assertIn("missing_info", hist.claude_record_problems(rec)[0])
