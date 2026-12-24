@@ -25,7 +25,7 @@ import uuid
 
 from . import app, builds, common, conversation, gate, hist, procs, tools, verify
 
-MODEL, EFFORT = "claude-opus-5-6", "medium"
+MODEL, EFFORT = "claude-opus-5-6", "medium"  # unless ORCAMON_MODEL and ORCAMON_EFFORT say
 START_OVER = re.compile(r"\b(?:start (?:over|afresh|from scratch)|new session|fresh session)\b", re.I)
 RESUME_FAILED = re.compile(r"no conversation found|session[^\n]{0,40}not found|could not (?:find|resume)[^\n]{0,40}session", re.I)
 AUTH_FAILURE = re.compile(r"authentication_error|authentication_failed|invalid (?:x-)?api.?key|invalid bearer token"
@@ -186,7 +186,7 @@ def _count(n):
 
 
 def usage_line(start, end):
-    """What a run used, from its run_start and run_end: claude-opus-5-6, medium effort, 3 min; estimated cost
+    """What a run used, from its run_start and run_end: <model>, <effort> effort, 3 min; estimated cost
     $1.28; tokens 1.2M in (1.1M cached), 35k out; limit five_hour: allowed, 42% used, resets 18:00 UTC"""
     usage, seconds = end.get("usage") or {}, end.get("duration_s") or 0
     cost = usage.get("run_cost_usd")

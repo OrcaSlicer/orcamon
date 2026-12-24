@@ -1,6 +1,6 @@
 """The texts the bot adds of its own, and the checks on any text it posts.
 
-What Claude and Haiku write comes after reading untrusted issues, so it is cleaned and checked here
+What Claude and the gate's model write comes after reading untrusted issues, so it is cleaned and checked here
 before it goes up, whichever job posts it.
 """
 
@@ -90,7 +90,7 @@ def leaks(text):
 # ---- the bot's own texts -------------------------------------------------------------------------
 
 def fit_reason(text):
-    """The reason Haiku or Claude gave, as one clean line that can be shown to anyone: its whole sentences
+    """The reason the gate's model or Claude gave, as one clean line that can be shown to anyone: its whole sentences
     within MAX_REASON characters. Empty when it has none, or holds something like a credential."""
     text = " ".join(str(text or "").split())
     if leaks(text):
@@ -102,7 +102,7 @@ def fit_reason(text):
 
 
 def out_of_scope(reason, stays_open=True):
-    """The comment on an issue that isn't an app bug: why, in the one sentence Haiku or Claude gave, and
+    """The comment on an issue that isn't an app bug: why, in the one sentence the gate's model or Claude gave, and
     what the reporter can do if it is one after all. stays_open: false on an issue that is closed."""
     reason = fit_reason(reason) or "This doesn't look like a bug in the OrcaSlicer app."
     if reason[-1] not in ".!?…":

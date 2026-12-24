@@ -32,6 +32,12 @@ inputs:
   allow-triage:
     description: "true: people with the triage role may use /bot orcamon too (default: write access and above)"
     default: "false"
+  gate-model:
+    description: The model of the gate job, which decides whether an issue or a reply gets a run (empty for orcamon's default)
+    default: ""
+  gate-effort:
+    description: Its effort level (empty for orcamon's default)
+    default: ""
   model:
     description: The model of the work job (empty for orcamon's default)
     default: ""
@@ -66,6 +72,8 @@ runs:
         ORCAMON_DRY_RUN: ${{ inputs.dry-run }}
         ORCAMON_OSES: ${{ inputs.oses }}
         ORCAMON_ALLOW_TRIAGE: ${{ inputs.allow-triage }}
+        ORCAMON_GATE_MODEL: ${{ inputs.gate-model }}
+        ORCAMON_GATE_EFFORT: ${{ inputs.gate-effort }}
       run: |
         if [ "$RUNNER_OS" = Windows ]; then py=python; else py=$(command -v python3 || command -v python); fi
         "$py" -I -B -X utf8 "$GITHUB_ACTION_PATH/main.py" gate

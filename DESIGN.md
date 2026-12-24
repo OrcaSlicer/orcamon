@@ -21,25 +21,25 @@ workflow would not keep that lock, because its jobs would be defined in orcamon'
 ### gate
 
 - **A new issue:** pull requests, bots' issues, locked and closed issues are skipped without a word.
-  Otherwise Haiku reads the title, labels and body ([prompts/gate.md](prompts/gate.md)). It has no
-  tools, no session and no GitHub token, and answers `{run, reason}`. When it says the issue isn't an
-  app bug, the gate posts its reason ([texts.py](orcamon/texts.py)), so the reporter knows the bot saw
-  it, why it did nothing, and that a reply can bring it back. If Haiku can't answer, the issue runs, and
-  the triage decides.
+  Otherwise the gate's model (`ORCAMON_GATE_MODEL`, at the effort level `ORCAMON_GATE_EFFORT`) reads the title,
+  labels and body ([prompts/gate.md](prompts/gate.md)). It has no tools, no session and no GitHub token, and
+  answers `{run, reason}`. When it says the issue isn't an app bug, the gate posts its reason
+  ([texts.py](orcamon/texts.py)), so the reporter knows the bot saw it, why it did nothing, and that a reply can
+  bring it back. If the model can't answer, the issue runs, and the triage decides.
 - **`/bot orcamon …`:** only at the start of a comment, from someone with write access or above (the
   triage role too with `ORCAMON_ALLOW_TRIAGE`), checked through the API. The gate reacts 🚀.
 - **The reporter's comment**, on an open issue: the question is no longer whether the issue is the bot's business,
-  but whether the reporter brings a point for it to act on. Haiku reads the bot's last result and everything
+  but whether the reporter brings a point for it to act on. The model reads the bot's last result and everything
   written since ([prompts/reply.md](prompts/reply.md)). An objection with a reason, new information or a question
   gets a run; an acknowledgement or a complaint doesn't. What the run does about it is Claude's to decide, with
   the whole issue at hand. The gate reacts 🚀 to a comment that gets a run and 👀 to one that doesn't, and posts
-  nothing; its reasoning is in the run's summary. A comment edited while Haiku read it gets no 👀.
+  nothing; its reasoning is in the run's summary. A comment edited while the model read it gets no 👀.
   A first reply often announces the file or the answer that comes an hour later. That gets no run, and the next
   comment asks again, about all of them together. Without a result there is nothing to act on, except in an
   issue's first two hours, when its first run may still be going.
-- **A run from the Actions page:** with "Check scope with Haiku first" ticked (the default), Haiku
-  reads the issue as for a new one, and a no ends the run with Haiku's reason in the summary, posting
-  nothing. Unticked, the run starts whatever Haiku would say, as after `/bot orcamon`.
+- **A run from the Actions page:** with "Check scope first" ticked (the default), the model
+  reads the issue as for a new one, and a no ends the run with its reason in the summary, posting
+  nothing. Unticked, the run starts whatever the model would say, as after `/bot orcamon`.
 - **The OS:**
   1. one the instructions name ("on Windows"), if `ORCAMON_OSES` lists it;
   2. else one the issue form's "Operating System" answer lists, Linux first, then Windows, then macOS;
@@ -54,7 +54,7 @@ Four steps, each with only the token it needs:
 | Step | Tokens | Does |
 |---|---|---|
 | `prepare` | GitHub | Restores the issue's conversation, gathers the requests, fetches the thread and its attachments, and gets the tools and the nightly with its source. Writes Claude's config. Its outputs are the requests, the build, the paths of gh and the source, and the digest of the action's files |
-| `triage` | Claude | Refuses to start if a GitHub token is in its environment. Runs Claude (Opus, medium effort) on the `/orcamon` skill, with its own `CLAUDE_CONFIG_DIR`. Then ends what Claude started, replays a claimed reproduction in a fresh app (the verification), and empties the step's `GITHUB_ENV`/`GITHUB_PATH`/`GITHUB_OUTPUT` files |
+| `triage` | Claude | Refuses to start if a GitHub token is in its environment. Runs Claude (`ORCAMON_MODEL`, at the effort level `ORCAMON_EFFORT`) on the `/orcamon` skill, with its own `CLAUDE_CONFIG_DIR`. Then ends what Claude started, replays a claimed reproduction in a fresh app (the verification), and empties the step's `GITHUB_ENV`/`GITHUB_PATH`/`GITHUB_OUTPUT` files |
 | `publish` | GitHub | Checks the action's files against prepare's digest. Checks Claude's record and cleans its text, uploads its screenshots and recording (twice if need be) and posts it (without those that can't be uploaded, which stay with the run as an artifact), sets labels and reacts. Packs the conversation, and writes the job summary and a dry run's preview. Runs with `-I -B` and a fresh bytecode folder |
 | `summary` | none | Checks the action's files like publish, and puts publish's summary on the run's page with the links to the artifacts uploaded since |
 
@@ -188,7 +188,7 @@ Each run logs one public line, which its summary page shows too: the model and i
 time, the cost, the tokens and the subscription's limit.
 
 ```
-claude-opus-5-6, medium effort, 3 min; estimated cost $1.28; tokens 1.2M in (1.1M cached), 35k out; limit seven_day: allowed, resets 2026-12-26 01:00 UTC
+<model>, <effort> effort, 3 min; estimated cost $1.28; tokens 1.2M in (1.1M cached), 35k out; limit seven_day: allowed, resets 2026-12-26 01:00 UTC
 ```
 
 The cost is this run's, by Claude Code's own estimate: what the tokens would cost at the API's prices, not
@@ -209,7 +209,7 @@ it can't be read with the bot's token: a `claude setup-token` login is inference
 | Not reproduced | adds `bot_cant_reproduce`, only when the issue closes on it | what was tried, and that the issue closes in 3 days unless someone objects |
 | Can't test here | adds `bot_cant_test` | which OS or hardware it needs, or that the bug comes and goes, and what was tried here |
 | Responded, and the last verdict stands (a later run only) | none; the last verdict's stay | the answer, or why an objection doesn't change the result; when it answers the reporter on an issue that waits for information, also that it still does and closes in 7 days |
-| Not an app bug (Haiku's gate or Claude) | adds `bot_out_of_scope` | why, in one sentence, and that the issue stays open for the maintainers |
+| Not an app bug (the gate or Claude) | adds `bot_out_of_scope` | why, in one sentence, and that the issue stays open for the maintainers |
 
 A reproduction counts on Claude's screenshots and account alone; the replay is extra evidence, and a
 replay that doesn't show the bug isn't posted. The `bot_` labels show the latest run's verdict, so
@@ -321,7 +321,7 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
 - **What posts:** links only to OrcaSlicer's GitHub, no @mentions (an `@` stays as it is only in code, which is
   posted as an HTML element that GitHub reads no mention in; not in an indented code block, nor in a comment with
   any but the simplest HTML), no hidden comments, as the bot's own mark
-  the results that close an issue, and nothing that looks like a credential. Haiku's reason for turning an issue away goes through
+  the results that close an issue, and nothing that looks like a credential. The gate's reason for turning an issue away goes through
   the same checks. Public logs carry status lines only: no issue text, transcripts or tokens. The run's
   summary, public too, also shows the comment and Claude's summary of its run, both cleaned and checked
   as a posted comment is. A posted replay's models, projects and presets go in a zip among the run's

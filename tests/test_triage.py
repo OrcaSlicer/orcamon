@@ -40,7 +40,7 @@ class TriageTest(TempHome):
         self.assertEqual(self.run_once("4"), 0)
         (args,) = self.args_log()
         self.assertIn("/orcamon 9 .work/4", args)
-        self.assertIn("--model claude-opus-5-6 --effort medium", args)
+        self.assertIn(f"--model {triage.MODEL} --effort {triage.EFFORT}", args)
         self.assertIn("--strict-mcp-config", args)
         recs = hist.read(hist.path_for(9))
         self.assertEqual([r["type"] for r in recs], ["run_start", "claude", "run_end"])
@@ -106,9 +106,9 @@ class TriageTest(TempHome):
             self.assertEqual(f.read(), "")  # BASH_ENV never reaches publish
 
     def test_model_and_effort(self):
-        os.environ.update(ORCAMON_MODEL="claude-sonnet-5-5", ORCAMON_EFFORT="high")
+        os.environ.update(ORCAMON_MODEL="another-model", ORCAMON_EFFORT="high")
         self.run_once("4")
-        self.assertIn("--model claude-sonnet-5-5 --effort high", self.args_log()[0])
+        self.assertIn("--model another-model --effort high", self.args_log()[0])
 
     def test_runs_share_one_session(self):
         self.run_once("4")
@@ -161,13 +161,13 @@ class UsageTest(unittest.TestCase):
                                            "cache_read_input_tokens": 1_200_000, "output_tokens": 35_000}},
                                 {"status": "allowed", "rateLimitType": "five_hour", "utilization": 0.42,
                                  "resetsAt": 1797616800})
-        start = {"model": "claude-opus-5-6", "effort": "medium"}
+        start = {"model": "some-model", "effort": "medium"}
         line = triage.usage_line(start, {"usage": {**usage, "run_cost_usd": 1.284}, "duration_s": 182})
-        self.assertTrue(line.startswith("claude-opus-5-6, medium effort, 3 min; estimated cost $1.28; tokens "))
+        self.assertTrue(line.startswith("some-model, medium effort, 3 min; estimated cost $1.28; tokens "))
         self.assertIn("; tokens 1.2M in (1.2M cached), 35k out; limit five_hour: allowed, 42% used, resets ", line)
         self.assertTrue(line.endswith(" UTC"))
         self.assertEqual(triage.usage_line(start, {"usage": triage.usage_of(None, None), "duration_s": 45}),
-                         "claude-opus-5-6, medium effort, 45 s; estimated cost unknown; "
+                         "some-model, medium effort, 45 s; estimated cost unknown; "
                          "tokens 0 in (0 cached), 0 out; no limit reported")
 
     def test_a_resumed_session_takes_off_its_earlier_runs(self):
