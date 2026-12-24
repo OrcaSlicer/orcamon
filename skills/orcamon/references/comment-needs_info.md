@@ -1,6 +1,6 @@
 ### 🤖 orcamon: more information needed to reproduce this
 
-<If they were stuck on what the bot asked: title it "### 🤖 orcamon: how to <do it>" instead, give the steps for their system, numbered, and say what to tell the bot afterwards. Leave out the rest, except the last line.>
+<On a later run: open with your response to what they wrote (step 1), and leave out below what the thread already has.>
 
 <If you tried anything, in one or two sentences: "**Tried:** <the related issue's file, the link, a stand-in model with …>; <what happened>.">
 

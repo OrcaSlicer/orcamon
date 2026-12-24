@@ -7,13 +7,13 @@ because each run gathers its requests from the thread, not from the event that s
   command    each `/bot orcamon …` comment from someone with write access (checked again here), up to
              ORCAMON_REQUEST_MAX_AGE_DAYS (14) old
   dispatch   a run started from the Actions page, with its instructions
-  reply      the reporter's comment that started this run, which the gate found something to do in
+  reply      the reporter's comment that started this run, which the gate found a point to act on in
 
 A request is handled once a `published` record lists it (the comment was posted, or written in a dry
 run). A request whose run failed stays unhandled, so the next run takes it.
 
 A reply is different, as every run reads the whole thread: only the event's own comment makes one, and not
-when an earlier run has read it, when the bot has reproduced the bug meanwhile, or when replies have started
+when an earlier run has read it, when the issue was closed meanwhile, or when replies have started
 ORCAMON_MAX_REPLY_RUNS (3) runs on the issue already. Its text is never an instruction.
 """
 
@@ -44,10 +44,12 @@ def reply_request(records, issue, comment):
     if user.get("type") == "Bot" or user.get("login") != (issue.get("user") or {}).get("login"):
         return None
     runs = {r.get("run") for r in records if r.get("type") == "trigger" and r.get("kind") == "reply"}
-    why_not = gate.takes_no_replies(issue)
-    if not why_not and read_by_a_run(records, comment["id"]):
+    why_not = None
+    if issue.get("state") != "open":
+        why_not = "the issue is closed"
+    elif read_by_a_run(records, comment["id"]):
         why_not = "an earlier run has read it"
-    if not why_not and len(runs) >= common.env_int("ORCAMON_MAX_REPLY_RUNS", 3):
+    elif len(runs) >= common.env_int("ORCAMON_MAX_REPLY_RUNS", 3):
         why_not = f"replies have started {len(runs)} runs already"
     if why_not:
         common.log(f"the reporter's comment starts no run: {why_not}")

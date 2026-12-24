@@ -197,10 +197,33 @@ class GateTest(TempHome):
         for why, args, more in (("not the reporter", (self.RESULT,), {"login": "someone"}),
                                 ("closed meanwhile", (self.RESULT,), {"state": "closed"}),
                                 ("locked", (self.RESULT,), {"locked": True}),
-                                ("reproduced", (self.RESULT,), {"labels": [{"name": "bot_verified"}]}),
                                 ("the bot never ran on it", (), {"now": "2026-12-21T10:00:00Z"})):
             out, question = self.reply("a.3mf", *args, **more)
             self.assertEqual((out["run"], out["react"], question), (False, None, None), why)
+
+    def test_any_result_can_be_objected_to(self):
+        for label in ("bot_verified", "bot_cant_reproduce", "bot_out_of_scope"):
+            out, question = self.reply("That isn't my bug: mine needs vase mode", self.RESULT, labels=[{"name": label}])
+            self.assertTrue(out["run"], label)
+            self.assertIn("mine needs vase mode", question)
+
+    def test_the_reasoning_is_in_the_summary(self):
+        summary = os.path.join(self.tmp, "summary.md")
+        os.environ["GITHUB_STEP_SUMMARY"] = summary
+        comment = {"id": 55, "body": "Thanks!", "user": {"login": "rep", "type": "User"}}
+        self.event("issue_comment", {"action": "created", "issue": self.ISSUE, "comment": comment})
+        for run, reason in ((False, "Only thanks, so nothing to act on."), (True, "They object, with a reason.")):
+            self.outputs()
+            with mock.patch.object(github, "get", return_value=dict(self.ISSUE, created_at="2026-12-20T10:00:00Z")), \
+                    mock.patch.object(github, "get_all", return_value=[self.RESULT, comment]), \
+                    mock.patch.object(gate, "ask_haiku", return_value=(run, reason)), \
+                    mock.patch.object(github, "react") as react, mock.patch.object(github, "comment") as posted:
+                self.assertEqual(gate.main([]), 0)
+            with open(summary, encoding="utf-8") as f:
+                self.assertIn(reason, f.read())
+            self.assertEqual(self.read_outputs()["run"], "true" if run else "false")
+            react.assert_called_once_with("OrcaSlicer/OrcaSlicer", 55, "eyes")
+            posted.assert_not_called()
 
     def test_a_reply_during_the_first_run(self):
         out, question = self.reply("I forgot the project: a.3mf", now="2026-12-20T10:05:00Z")
@@ -291,7 +314,8 @@ class PendingTest(TempHome):
         self.assertEqual(self.reply([*read, opened], comment), [])
         failed = [{"type": "published", "run": "0", "handled": ["opened"]}, *read]  # that run posted nothing
         self.assertEqual([r["id"] for r in self.reply(failed, comment)], ["reply-200"])
-        self.assertEqual(self.reply([opened], comment, issue={"labels": [{"name": "bot_verified"}]}), [])
+        verified = {"labels": [{"name": "bot_verified"}]}  # that verdict can be objected to as well
+        self.assertEqual([r["id"] for r in self.reply([opened], comment, issue=verified)], ["reply-200"])
         self.assertEqual(self.reply([opened], comment, issue={"state": "closed"}), [])
         replies = [{"type": "trigger", "run": run, "kind": "reply"} for run in ("2", "3", "3", "4")]
         self.assertEqual([r["id"] for r in self.reply([opened, *replies[:3]], comment)], ["reply-200"])

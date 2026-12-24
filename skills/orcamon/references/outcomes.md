@@ -9,7 +9,7 @@ The bot's publish step posts after your session, from your record in the history
 | `needs_info` | your comment: what you tried, exactly what's missing, and that the bot tries again once the reporter replies with it; then a notice the bot adds: the issue closes in 7 days if there is no reply | `Need more information` |
 | `reproduced` | your comment, whenever the reported behaviour showed, even if it may be by design (say so); the replay and its recording only when the bot's replay check fails exactly at the last step | `bug`, `bot_verified`; also `bot_may_be_intended` with `by_design`, and when GitHub confirms that the comment in `ruled_in` is a maintainer's, no `bug`, and a first line that says it works as designed, with that link |
 | `not_reproduced` | your comment: the build and what you tried, then a notice the bot adds: the issue closes in 3 days unless the reporter 👎s the comment or someone replies. When the bot can't confirm that step 7's conditions hold, it leaves out the notice and the label, and the issue stays open | `bot_cant_reproduce` |
-| `answered` | your comment: the answer to a question; without one, nothing | none, and the last verdict's stay |
+| `answered` | your comment: the response to what the reporter or a maintainer wrote; without one, nothing | none, and the last verdict's stay |
 | `error` (you could not do the job) | nothing; say why in your hist record | none |
 
 The bot leaves its closing notice out, for either status, on an issue that is closed already, when it

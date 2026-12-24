@@ -1,15 +1,19 @@
 """gate: whether this event gets a run, and on which OS. The workflow's first job, on any orcamon runner.
 
+It answers one of two questions, and its reasoning goes into the run's summary either way. For an issue that is
+new, or that a maintainer starts a run on: is it the bot's business? For what the reporter writes later: does it
+call for the bot to act?
+
 - A new issue: skipped quietly when it's a pull request, a bot's, locked or already closed. Otherwise
   Haiku, with no tools, reads it and says whether it may be an app bug. When it says no, the gate posts
   Haiku's reason (texts.out_of_scope) and labels the issue bot_out_of_scope, so the reporter knows the
   bot saw it and why it did nothing; a maintainer who disagrees comments `/bot orcamon`.
 - `/bot orcamon …`: from someone with write access or above (ORCAMON_ALLOW_TRIAGE=1 lets the triage
   role in too), checked through the API. The gate reacts 👀; no Haiku.
-- The reporter's comment on an open issue the bot hasn't reproduced: Haiku reads what the bot found and
-  everything written since, and says whether there is something for the bot to do: something new to test, or
-  a question to answer. The gate reacts 👀 either way and posts nothing. After a no, the reporter's next
-  comment asks again, about all of them together.
+- The reporter's comment on an open issue: Haiku reads the bot's last result and everything written since, and
+  says whether the reporter brings a point for the bot to act on: an objection with a reason, new information, a
+  question. An acknowledgement or a complaint gets no run. The gate reacts 👀 either way and posts nothing.
+  After a no, the reporter's next comment asks again, about all of them together.
 - workflow_dispatch with an issue number: a maintainer starting a run from the Actions page. With its
   "Check scope with Haiku first" box ticked (gate: true), Haiku reads the issue as for a new one, and a
   no ends the run with Haiku's reason in the summary, posting nothing; unticked, the run starts whatever
@@ -92,7 +96,7 @@ def prompt(issue):
 
 
 def reply_prompt(issue, comments):
-    """The question about the reporter's comments: do they give the bot something to do?"""
+    """The question about the reporter's comments: do they call for the bot to act?"""
     at = labels.last_result(comments)
     since = comments if at is None else comments[at + 1:]
     reporter = (issue.get("user") or {}).get("login")
@@ -150,25 +154,16 @@ def ask_haiku(question):
 
 # ---- deciding ------------------------------------------------------------------------------------
 
-def takes_no_replies(issue):
-    """Why the reporter's comments on this issue start no run, or None when they may."""
-    if issue.get("state") != "open" or issue.get("locked"):
-        return "the issue is closed or locked"
-    if labels.VERIFIED in labels.names(issue):
-        return "the bot has reproduced it already"
-    return None
-
-
 def decide_reply(repo, number, comment_id, out):
     """Fill out for the reporter's comment."""
     issue = github.get(f"repos/{repo}/issues/{number}")  # "Close with comment" sends its event before it closes
-    out["reason"] = takes_no_replies(issue)
-    if out["reason"]:
+    if issue.get("state") != "open" or issue.get("locked"):
+        out["reason"] = "the reporter's comment: the issue is closed or locked"
         return out
     comments = github.get_all(f"repos/{repo}/issues/{number}/comments?per_page=100")
     age = (common.utcnow() - common.parse_iso(issue["created_at"])).total_seconds()
     if labels.last_result(comments) is None and age > FIRST_RESULT_S:
-        out["reason"] = "the bot has posted no result on this issue"
+        out["reason"] = "the reporter's comment: the bot has posted no result on this issue"
         return out
     run, reason = ask_haiku(reply_prompt(issue, comments))
     out.update(run=run, reason=f"the reporter's comment: {reason or NO_REASON}", react=comment_id,

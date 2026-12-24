@@ -28,14 +28,14 @@ workflow would not keep that lock, because its jobs would be defined in orcamon'
   the triage decides.
 - **`/bot orcamon …`:** only at the start of a comment, from someone with write access or above (the
   triage role too with `ORCAMON_ALLOW_TRIAGE`), checked through the API. The gate reacts 👀.
-- **The reporter's comment**, on an open issue: Haiku reads the bot's last result and everything written
-  since ([prompts/reply.md](prompts/reply.md)), and says whether there is something for the bot to do: help
-  someone who is stuck on what it asked, answer a question, or test something new. Claude then decides which,
-  with the whole issue at hand. The gate reacts 👀 either way and posts nothing. The first reply is often a
-  promise, with the file or the answer an hour later, so after a no the next comment asks again, about all of
-  them together. Without a result there is nothing to reply to, except in an issue's first two hours, when its
-  first run may still be going. On a bug the bot has reproduced (`bot_verified`) its part is done, so comments
-  there ask nothing.
+- **The reporter's comment**, on an open issue: the question is no longer whether the issue is the bot's business,
+  but whether the reporter brings a point for it to act on. Haiku reads the bot's last result and everything
+  written since ([prompts/reply.md](prompts/reply.md)). An objection with a reason, new information or a question
+  gets a run; an acknowledgement or a complaint doesn't. What the run does about it is Claude's to decide, with
+  the whole issue at hand. The gate reacts 👀 either way and posts nothing; its reasoning is in the run's summary.
+  A first reply often announces the file or the answer that comes an hour later. That gets no run, and the next
+  comment asks again, about all of them together. Without a result there is nothing to act on, except in an
+  issue's first two hours, when its first run may still be going.
 - **A run from the Actions page:** with "Check scope with Haiku first" ticked (the default), Haiku
   reads the issue as for a new one, and a no ends the run with Haiku's reason in the summary, posting
   nothing. Unticked, the run starts whatever Haiku would say, as after `/bot orcamon`.
@@ -99,8 +99,8 @@ work from the event that started it. `prepare` gathers every request no earlier 
 - the issue's opening, until a run has handled it;
 - each `/bot orcamon` comment from someone allowed, up to 14 days old;
 - a run started from the Actions page;
-- the reporter's comment that started this run, unless a run that posted its result has read it already or
-  the bug has been reproduced meanwhile. Other comments make no request, as each run reads the whole thread.
+- the reporter's comment that started this run, unless a run that posted its result has read it already.
+  Other comments make no request, as each run reads the whole thread.
 
 Claude gets them oldest first (`trigger` records), and the later one wins when two disagree. The comment
 links the commands it answers, without @mentions, and each gets 👍. A request counts as handled once a
@@ -207,7 +207,7 @@ it can't be read with the bot's token: a `claude setup-token` login is inference
 | Needs information | adds `Need more information`, removes `bot_cant_reproduce` | what's missing, and that the issue closes in 7 days without a reply |
 | Not reproduced | adds `bot_cant_reproduce`, only when the issue closes on it | what was tried, and that the issue closes in 3 days unless someone objects |
 | Can't test here | adds `bot_cant_test` | which OS or hardware it needs, or that the bug comes and goes, and what was tried here |
-| Answered a question, on a reply or a command | none; the last verdict's stay | the answer, with steps if it takes any |
+| Responded, and the last verdict stands (a later run only) | none; the last verdict's stay | the answer, or why an objection doesn't change the result |
 | Not an app bug (Haiku's gate or Claude) | adds `bot_out_of_scope` | why, in one sentence, and that the issue stays open for the maintainers |
 
 A reproduction counts on Claude's screenshots and account alone; the replay is extra evidence, and a
@@ -262,9 +262,9 @@ wouldn't count as a reply because it comes before the bot's comment. A question 
 reproduced (`bot_verified`) doesn't close the issue either. The label `bug` doesn't count for that: the
 issue form sets it on every report.
 
-The reporter's comment keeps the issue open whether or not the gate finds something to do in it. When it does,
-the run posts a new result, and the days count from that one. An answer closes nothing. Help with what the bot
-asked is a request for information again, with its 7 days, as the bot still needs it.
+The reporter's comment keeps the issue open whether or not the gate finds a point in it. When it does, the run
+posts a new result, and the days count from that one. A response that leaves the last verdict standing closes
+nothing.
 
 Taking the label off keeps the issue open too. A maintainer's `/bot orcamon` rerun posts a new result,
 which replaces the one before. On an issue that is closed already, the comment has no notice and the
