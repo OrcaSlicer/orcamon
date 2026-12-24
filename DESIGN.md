@@ -33,7 +33,7 @@ workflow would not keep that lock, because its jobs would be defined in orcamon'
   written since ([prompts/reply.md](prompts/reply.md)). An objection with a reason, new information or a question
   gets a run; an acknowledgement or a complaint doesn't. What the run does about it is Claude's to decide, with
   the whole issue at hand. The gate reacts 🚀 to a comment that gets a run and 👀 to one that doesn't, and posts
-  nothing; its reasoning is in the run's summary.
+  nothing; its reasoning is in the run's summary. A comment edited while Haiku read it gets no 👀.
   A first reply often announces the file or the answer that comes an hour later. That gets no run, and the next
   comment asks again, about all of them together. Without a result there is nothing to act on, except in an
   issue's first two hours, when its first run may still be going.
@@ -208,7 +208,7 @@ it can't be read with the bot's token: a `claude setup-token` login is inference
 | Needs information | adds `Need more information`, removes `bot_cant_reproduce` | what's missing, and that the issue closes in 7 days unless the reporter replies with it |
 | Not reproduced | adds `bot_cant_reproduce`, only when the issue closes on it | what was tried, and that the issue closes in 3 days unless someone objects |
 | Can't test here | adds `bot_cant_test` | which OS or hardware it needs, or that the bug comes and goes, and what was tried here |
-| Responded, and the last verdict stands (a later run only) | none; the last verdict's stay | the answer, or why an objection doesn't change the result; on an issue that waits for information, also that it still does and closes in 7 days |
+| Responded, and the last verdict stands (a later run only) | none; the last verdict's stay | the answer, or why an objection doesn't change the result; when it answers the reporter on an issue that waits for information, also that it still does and closes in 7 days |
 | Not an app bug (Haiku's gate or Claude) | adds `bot_out_of_scope` | why, in one sentence, and that the issue stays open for the maintainers |
 
 A reproduction counts on Claude's screenshots and account alone; the replay is extra evidence, and a
@@ -270,8 +270,9 @@ open, and the 7 days start again from it, so a reporter who announces the file h
 without a reaction was never judged, and one edited after the 👀 may hold more than the gate read, so both keep the
 issue open. Only the reporter's comments wake the gate, so anyone else's comment keeps the issue open too.
 
-A response that leaves a request for information standing (`answered`) carries that request's mark and notice
-again, so the 7 days count from the response. After any other verdict it closes nothing.
+A response to the reporter that leaves a request for information standing (`answered`) carries that request's
+mark and notice again, so the 7 days count from the response. After any other verdict it closes nothing, and
+neither does a response to a maintainer's command: they have taken the issue up.
 
 Taking the label off keeps the issue open too. A maintainer's `/bot orcamon` rerun posts a new result,
 which replaces the one before. On an issue that is closed already, the comment has no notice and the

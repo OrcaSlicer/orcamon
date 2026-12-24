@@ -13,7 +13,8 @@ call for the bot to act?
 - The reporter's comment on an open issue: Haiku reads the bot's last result and everything written since, and
   says whether the reporter brings a point for the bot to act on: an objection with a reason, new information, a
   question. An acknowledgement or a complaint gets no run. The gate reacts 🚀 when a run starts and 👀 when none
-  does, and posts nothing. After a no, the reporter's next comment asks again, about all of them together.
+  does (not to a comment edited while Haiku read it), and posts nothing. After a no, the reporter's next comment
+  asks again, about all of them together.
 - workflow_dispatch with an issue number: a maintainer starting a run from the Actions page. With its
   "Check scope with Haiku first" box ticked (gate: true), Haiku reads the issue as for a new one, and a
   no ends the run with Haiku's reason in the summary, posting nothing; unticked, the run starts whatever
@@ -168,13 +169,27 @@ def decide_reply(repo, number, comment_id, out):
         out["reason"] = "the reporter's comment: the bot has posted no result on this issue"
         return out
     run, reason = ask_haiku(reply_prompt(issue, comments, comment_id))
+    read = next((c for c in comments if c.get("id") == comment_id), {})
     out.update(run=run, reason=f"the reporter's comment: {reason or NO_REASON}", react=comment_id,
-               os=choose_os(issue_oses(issue.get("body")), None, available_oses()))
+               read_at=read.get("updated_at"), os=choose_os(issue_oses(issue.get("body")), None, available_oses()))
     return out
 
 
+def reaction(repo, d):
+    """The reaction to the comment d["react"], or None for none. READ_REACTION tells the auto-close workflow that
+    the reply brought nothing, so a reply edited since Haiku read it, perhaps to add the file, doesn't get it."""
+    if d["run"]:
+        return labels.RUN_REACTION
+    try:
+        now = github.get(f"repos/{repo}/issues/comments/{d['react']}").get("updated_at")
+    except (github.GitHubError, OSError):
+        return None
+    return labels.READ_REACTION if now == d.get("read_at") else None
+
+
 def decide(event_name, payload, repo):
-    """{"run": bool, "os": …, "reason": …, "post": text to post or None, "react": comment id or None}."""
+    """{"run": bool, "os": …, "reason": …, "post": text to post or None, "react": comment id or None}, and for
+    the reporter's comment "read_at": when it was last edited, as Haiku read it."""
     issue = payload.get("issue") or {}
     out = {"run": False, "os": None, "reason": "", "post": None, "react": None}
     if event_name == "workflow_dispatch":
@@ -244,8 +259,9 @@ def main(argv=None):
     payload = common.event()
     d = decide(event_name, payload, repo)
     number = (payload.get("issue") or {}).get("number") or (payload.get("inputs") or {}).get("issue")
-    if d["react"] and not common.dry_run():
-        github.react(repo, d["react"], labels.RUN_REACTION if d["run"] else labels.READ_REACTION)
+    how = reaction(repo, d) if d["react"] and not common.dry_run() else None
+    if how:
+        github.react(repo, d["react"], how)
     if d["post"]:
         if common.dry_run():
             common.log(f"dry run: would post {d['post']!r} and add the label {labels.OUT_OF_SCOPE}")

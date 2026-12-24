@@ -402,8 +402,10 @@ class WillCloseTest(TempHome):
             self.assertFalse(publish.will_close(record, None, "o/r", 42))  # GitHub can't say
 
     def test_an_answer_leaves_a_waiting_issue_waiting(self):
-        """The 7 days start again from an answer, but only after a request that the issue still waits on."""
+        """The 7 days start again from an answer to the reporter, but only after a request that the issue still
+        waits on."""
         answer, waiting = {"status": "answered"}, [labels.NEEDS_INFO]
+        os.environ["ORCAMON_REQUESTS"] = "reply-55"
         other = {"id": 4, "body": f"It happens.\n\n{labels.RESULT_MARK}", "user": {"type": "Bot"}}
         two_marks = dict(self.ASKED, body=self.ASKED["body"] + labels.RESULT_MARK)
         self.assertTrue(self.closes(answer, names=waiting, results=[self.ASKED]))
@@ -419,6 +421,11 @@ class WillCloseTest(TempHome):
             self.assertFalse(self.closes(answer, **{"names": waiting, "results": [self.ASKED], **change}), why)
         with mock.patch.object(github, "get_all", side_effect=github.GitHubError(502, "x")):
             self.assertFalse(publish.waits_for_info("o/r", 42, waiting))
+        for why, requests in (("a maintainer's command", "111"), ("a command along with the reply", "reply-55,111"),
+                              ("a run from the Actions page", "dispatch-7"), ("no request", "")):
+            os.environ["ORCAMON_REQUESTS"] = requests
+            self.assertFalse(self.closes(answer, names=waiting, results=[self.ASKED]), why)
+            self.assertTrue(self.closes({"status": "needs_info"}, names=waiting, results=[self.ASKED]), why)
 
     def test_a_question_about_a_reproduced_bug_doesnt_close_it(self):
         self.assertFalse(self.closes({"status": "needs_info"}, names=["bug", "bot_verified"]))
@@ -612,6 +619,7 @@ class PublishMainTest(TempHome):
 
     def test_an_answer_on_a_waiting_issue_says_that_it_still_waits(self):
         common.write_json(common.issue_json(42), {"issue": {"body": ""}, "comments": []})
+        os.environ["ORCAMON_REQUESTS"] = "reply-55"
         claude_record(42, "7", status="answered", comment="### 🤖 orcamon: in reply to your comment\n\nUnder Help.")
         issue = {"state": "open", "body": "", "labels": [{"name": labels.NEEDS_INFO}]}
         asked = {"id": 1, "body": f"Need the 3MF.\n\n{labels.NEEDS_INFO_MARK}", "user": {"type": "Bot"}}
@@ -628,9 +636,23 @@ class PublishMainTest(TempHome):
     def test_an_answer_with_nothing_to_say_posts_nothing(self):
         for comment in (None, " \n"):
             claude_record(42, "7", status="answered", comment=comment)
-            with mock.patch.object(publish, "post_comment") as post, mock.patch.object(github, "react"):
+            with mock.patch.object(publish, "post_comment") as post, mock.patch.object(github, "react") as react:
                 self.assertEqual(publish.main([]), 0)
             post.assert_not_called()
+            react.assert_not_called()  # the command didn't fail
+            self.assertEqual(self.published()["handled"], ["opened", "111"])  # so no later run takes it up again
+            self.assertNotIn("dry_run", self.published())
+        os.environ["ORCAMON_DRY_RUN"] = "1"
+        self.assertEqual(publish.main([]), 0)
+        self.assertTrue(self.published()["dry_run"])
+
+    def test_a_run_that_failed_leaves_its_requests_for_the_next(self):
+        claude_record(42, "7", status="error", comment=None)
+        with mock.patch.object(publish, "post_comment") as post, mock.patch.object(github, "react") as react:
+            self.assertEqual(publish.main([]), 0)
+        post.assert_not_called()
+        react.assert_called_once_with("OrcaSlicer/OrcaSlicer", "111", "-1")
+        self.assertIsNone(self.published())
 
     def publish_on(self, issue, **record):
         """Publish a record on issue; (the comment, the labels added, the labels taken off)."""

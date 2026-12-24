@@ -225,11 +225,14 @@ class GateTest(TempHome):
     def test_the_reasoning_is_in_the_summary(self):
         summary = os.path.join(self.tmp, "summary.md")
         os.environ["GITHUB_STEP_SUMMARY"] = summary
-        comment = {"id": 55, "body": "Thanks!", "user": {"login": "rep", "type": "User"}}
+        comment = {"id": 55, "body": "Thanks!", "user": {"login": "rep", "type": "User"},
+                   "updated_at": "2026-12-20T11:00:00Z"}
         self.event("issue_comment", {"action": "created", "issue": self.ISSUE, "comment": comment})
+        answers = {"repos/OrcaSlicer/OrcaSlicer/issues/7": dict(self.ISSUE, created_at="2026-12-20T10:00:00Z"),
+                   "repos/OrcaSlicer/OrcaSlicer/issues/comments/55": comment}
         for run, reason in ((False, "Only thanks, so nothing to act on."), (True, "They object, with a reason.")):
             self.outputs()
-            with mock.patch.object(github, "get", return_value=dict(self.ISSUE, created_at="2026-12-20T10:00:00Z")), \
+            with mock.patch.object(github, "get", side_effect=answers.get), \
                     mock.patch.object(github, "get_all", return_value=[self.RESULT, comment]), \
                     mock.patch.object(gate, "ask_haiku", return_value=(run, reason)), \
                     mock.patch.object(github, "react") as react, mock.patch.object(github, "comment") as posted:
@@ -239,6 +242,33 @@ class GateTest(TempHome):
             self.assertEqual(self.read_outputs()["run"], "true" if run else "false")
             react.assert_called_once_with("OrcaSlicer/OrcaSlicer", 55, "rocket" if run else "eyes")
             posted.assert_not_called()
+
+    def test_a_reply_edited_while_haiku_read_it_isnt_marked_as_read(self):
+        """The auto-close workflow passes over a reply with 👀, and the edit may have added the file."""
+        read = {"id": 55, "body": "Soon", "user": {"login": "rep", "type": "User"}, "updated_at": "2026-12-20T11:00:00Z"}
+        edited = dict(read, body="Soon. Edit: a.3mf", updated_at="2026-12-20T11:00:05Z")
+        self.event("issue_comment", {"action": "created", "issue": self.ISSUE, "comment": read})
+        issue = dict(self.ISSUE, created_at="2026-12-20T10:00:00Z")
+
+        def reaction(run, now):
+            """What the gate reacts with when the comment is `now` once Haiku has answered."""
+            def get(path):
+                if path.endswith("/issues/7"):
+                    return issue
+                if isinstance(now, Exception):
+                    raise now
+                return now
+            self.outputs()
+            with mock.patch.object(github, "get", side_effect=get), \
+                    mock.patch.object(github, "get_all", return_value=[self.RESULT, read]), \
+                    mock.patch.object(gate, "ask_haiku", return_value=(run, "x")), \
+                    mock.patch.object(github, "react") as react:
+                self.assertEqual(gate.main([]), 0)
+            return react.call_args.args[2] if react.called else None
+        self.assertEqual(reaction(False, read), "eyes")
+        self.assertIsNone(reaction(False, edited))
+        self.assertIsNone(reaction(False, github.GitHubError(502, "x")))  # GitHub can't say
+        self.assertEqual(reaction(True, edited), "rocket")  # a run reads the comment as it is then
 
     def test_a_command_gets_the_reaction_of_a_run(self):
         self.outputs()

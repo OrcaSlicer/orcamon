@@ -125,8 +125,9 @@ def will_close(record, issue, repo, number, fix=None, not_downloaded=()):
     on Claude's word alone. When in doubt, no: the result is posted and the issue stays open. fix: the pull
     request that fixes the bug in the tested build (confirmed_fix).
 
-    A response that leaves the last verdict standing (answered) closes the issue when that verdict was a
-    request for information the issue still waits for.
+    A response that leaves the last verdict standing (answered) closes the issue when it is to the reporter
+    and that verdict was a request for information the issue still waits for. After a maintainer's request
+    it closes nothing: they have taken the issue up.
 
     No result counts when the bot missed something the reporter gave: an attachment it couldn't download
     (not_downloaded), or a comment or an edit made while the run was going."""
@@ -139,8 +140,16 @@ def will_close(record, issue, repo, number, fix=None, not_downloaded=()):
         # A question about a bug the bot has reproduced doesn't put the bug in doubt. `bug` says nothing
         # here: the issue form sets it on every report.
         names = [lbl.get("name") for lbl in issue.get("labels") or []]
-        settled = labels.VERIFIED not in names and (status == "needs_info" or waits_for_info(repo, number, names))
+        settled = labels.VERIFIED not in names and (
+            status == "needs_info" or to_the_reporter() and waits_for_info(repo, number, names))
     return settled and not changed_since_read(repo, number, issue)
+
+
+def to_the_reporter():
+    """Whether the reporter's replies alone started this run, and no maintainer's command or run from the
+    Actions page."""
+    handled = requests_handled()
+    return bool(handled) and all(r.startswith("reply-") for r in handled)
 
 
 def waits_for_info(repo, number, names):
@@ -498,10 +507,17 @@ def publish(number, run, repo, dry, result=None):
         react("-1")
         return 1
     verify = hist.last(records, "verify", run) or {}
-    if record["status"] == "error" or not str(record.get("comment") or record.get("scope_reason") or "").strip():
+    if record["status"] == "error":
+        result["note"] = "Nothing to post"
+        common.log("status error: nothing to post")
+        react("-1")
+        return 0
+    if not str(record.get("comment") or record.get("scope_reason") or "").strip():
+        # An answer with nothing worth saying is this run's result, so its requests are handled.
         result["note"] = "Nothing to post"
         common.log(f"status {record['status']}: nothing to post")
-        react("-1")
+        hist.append(hpath, {"type": "published", **({"dry_run": True} if dry else {}), "status": record["status"],
+                            "labels": [], "handled": handled, "body": ""}, run)
         return 0
     build = os.environ.get("ORCAMON_BUILD")
     issue = issue_now(repo, number)

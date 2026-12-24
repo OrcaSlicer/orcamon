@@ -10,7 +10,8 @@ because each run gathers its requests from the thread, not from the event that s
   reply      the reporter's comment that started this run, which the gate found a point to act on in
 
 A request is handled once a `published` record lists it (the comment was posted, or written in a dry
-run). A request whose run failed stays unhandled, so the next run takes it.
+run, or the run found nothing worth saying). A request whose run failed stays unhandled, so the next run
+takes it.
 
 A reply is different, as every run reads the whole thread: only the event's own comment makes one, and not
 when an earlier run has read it, when the issue was closed meanwhile, or when replies have started
