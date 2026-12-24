@@ -123,7 +123,7 @@ class ComposeTest(TempHome):
         self.assertEqual(att, [video, packed])
         with zipfile.ZipFile(packed) as zf:
             self.assertEqual(sorted(zf.namelist()), ["cube.stl", "p.3mf"])
-        self.assertIn("put the files from the replay-inputs zip next to it", body)
+        self.assertIn("put the files from the replay-inputs zip and the issue's own files next to it", body)  # q.3mf
         self.assertIn("**The files the replay uses** are in [this run's artifacts](https://github.com/o/r/actions/runs/7"
                       "#artifacts), as `7-replay-inputs.zip`", body)
         self.assertTrue(body.endswith(publish.RECORDING + "\n"))  # the recording goes after the last line
@@ -280,6 +280,7 @@ class ComposeTest(TempHome):
         replay = json.loads(body.split("```json\n")[1].split("\n```")[0])
         self.assertEqual([s["args"]["path"] for s in replay["steps"]],
                          ["${replay_dir}/" + n for n in ("cube.stl", "b.stl", "own.stl", "session.json", "out.gcode")])
+        self.assertIn("put the files from the replay-inputs zip next to it", body)  # it has all of them
         with zipfile.ZipFile(att[-1]) as zf:
             self.assertEqual({n: zf.read(n).decode() for n in zf.namelist()},
                              {"cube.stl": "cube", "b.stl": "b", "own.stl": "from the reporter's orca.zip"})
@@ -300,13 +301,16 @@ class ComposeTest(TempHome):
         big = os.path.join(self.idir, "inputs", "big.3mf")
         with zipfile.ZipFile(big, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("3D/3dmodel.model", "x" * 5000)
-        self.replay_with([big, self.write(os.path.join(common.run_dir(42, "7"), "cube.stl"), "solid cube")])
-        with mock.patch.object(publish, "MAX_INPUTS", 3000):  # its zip is small, what is in it isn't
-            self.assertLess(os.path.getsize(big), 3000)
-            body, att = self.compose_reproduced()
-        with zipfile.ZipFile(att[-1]) as zf:
-            self.assertEqual(zf.namelist(), ["cube.stl"])
-        self.assertIn("replay-inputs zip and the issue's own files next to it", body)
+        bundle = self.write(os.path.join(self.idir, "inputs", "PLA.orca_filament"), "a kind that isn't packed")
+        cube = self.write(os.path.join(common.run_dir(42, "7"), "cube.stl"), "solid cube")
+        for own in (big, bundle):
+            self.replay_with([own, cube])
+            with mock.patch.object(publish, "MAX_INPUTS", 3000):  # big's zip is small, what is in it isn't
+                self.assertLess(os.path.getsize(own), 3000)
+                body, att = self.compose_reproduced()
+            with zipfile.ZipFile(att[-1]) as zf:
+                self.assertEqual(zf.namelist(), ["cube.stl"])
+            self.assertIn("replay-inputs zip and the issue's own files next to it", body)
 
     def test_nothing_is_put_together_where_the_replay_goes(self):
         for text in ("@<!-- replay -->reporter", "https:/<!-- replay -->/evil.example", "<!-- orca<!-- replay -->mon:needs_info -->",

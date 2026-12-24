@@ -240,7 +240,7 @@ def pack_inputs(files, idir, dest):
     something like a credential."""
     root = os.path.realpath(idir)
     own = os.path.join(root, "inputs") + os.sep
-    usable, left_out = {}, False
+    usable = {}
     for name, path in files.items():
         parts = os.path.relpath(path, root).split(os.sep)
         in_app = parts[0] == ".work" and "orca" in parts[2:3]  # .work/<run>/orca
@@ -249,12 +249,11 @@ def pack_inputs(files, idir, dest):
         reason = sanitize.file_has_script(path) or file_leaks(path)
         if reason:
             common.log(f"not attaching {name}: {reason}")
-            left_out = left_out or path.startswith(own)
             continue
         usable[name] = path
     if sum(map(os.path.getsize, usable.values())) > MAX_INPUTS:
-        left_out = left_out or any(p.startswith(own) for p in usable.values())
         usable = {n: p for n, p in usable.items() if not p.startswith(own)}
+    left_out = any(p.startswith(own) for n, p in files.items() if n not in usable)
     if not usable or sum(map(os.path.getsize, usable.values())) > MAX_INPUTS:
         return None, left_out
     with zipfile.ZipFile(dest, "w", zipfile.ZIP_DEFLATED) as zf:
