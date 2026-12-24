@@ -308,11 +308,18 @@ def main(argv=None):
         sid, resume, why = choose_session(idir, triggers)
         if not resume:
             conversation.write_session_id(idir, sid)
-        rc = run_claude(claude, number, run, idir, rdir, build, sid, resume, name, effort)
-        if resume and not hist.last(hist.read(hpath), "claude", run) and resume_failed(rdir):
-            sid, resume, why = str(uuid.uuid4()), False, "the last session could not be resumed"
-            conversation.write_session_id(idir, sid)
-            rc = run_claude(claude, number, run, idir, rdir, build, sid, False, name, effort)
+
+        def attempt():
+            """Run Claude with the model and session chosen so far; when that session can't be resumed, once
+            more in a new one."""
+            nonlocal sid, resume, why
+            rc = run_claude(claude, number, run, idir, rdir, build, sid, resume, name, effort)
+            if resume and not hist.last(hist.read(hpath), "claude", run) and resume_failed(rdir):
+                sid, resume, why = str(uuid.uuid4()), False, "the last session could not be resumed"
+                conversation.write_session_id(idir, sid)
+                rc = run_claude(claude, number, run, idir, rdir, build, sid, False, name, effort)
+            return rc
+        rc = attempt()
         fallback = FALLBACK_MODEL, common.FALLBACK_EFFORT
         if (name, effort) != fallback and never_started(hpath, run, rdir, time.time() - started):
             common.warn(f"Claude did nothing with {name} at {effort} effort: running {' at '.join(fallback)} effort")
@@ -320,7 +327,7 @@ def main(argv=None):
             if not resume:  # the id may be taken by the session that never started
                 sid = str(uuid.uuid4())
                 conversation.write_session_id(idir, sid)
-            rc = run_claude(claude, number, run, idir, rdir, build, sid, resume, name, effort)
+            rc = attempt()
             end.update(model=name, effort=effort)
         reported, result, limit = read_stream(rdir)
         usage = usage_of(result, limit)

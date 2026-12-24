@@ -128,6 +128,21 @@ class TriageTest(TempHome):
         self.assertTrue(triage.usage_line({"model": "no-such-model", "effort": "high"}, end).startswith(
             f"{triage.FALLBACK_MODEL}, {common.FALLBACK_EFFORT} effort, "))
 
+    def test_the_fallback_gets_a_new_session_when_the_last_cant_be_resumed(self):
+        self.run_once("4")
+        os.environ.update(ORCAMON_MODEL="no-such-model", FAKE_NO_SUCH_MODEL="no-such-model", FAKE_RESUME_FAILS="1")
+        self.run_once("5")
+        refused, not_resumed, new = self.args_log()[1:]
+        old = conversation.read_session_id(common.issue_dir(9))
+        self.assertIn("--model no-such-model", refused)
+        self.assertIn(f"--model {triage.FALLBACK_MODEL}", not_resumed)
+        self.assertIn("--resume ", not_resumed)
+        self.assertIn(f"--session-id {old} ", new)
+        self.assertIn(f"--model {triage.FALLBACK_MODEL}", new)
+        end = hist.last(hist.read(hist.path_for(9)), "run_end", "5")
+        self.assertEqual((end["status"], end["new_session"], end["model"]),
+                         ("not_reproduced", "the last session could not be resumed", triage.FALLBACK_MODEL))
+
     def test_only_a_run_that_never_started_is_run_again(self):
         def runs(run_id, **env):
             os.environ.update(ORCAMON_MODEL="another-model", **env)
