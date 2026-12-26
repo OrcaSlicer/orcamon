@@ -187,6 +187,10 @@ def decide_reply(repo, number, comment_id, out):
     if labels.last_result(comments) is None and age > FIRST_RESULT_S:
         out["reason"] = "the reporter's comment: the bot has posted no result on this issue"
         return out
+    if any((c.get("user") or {}).get("type") == "Bot" and texts.LAST_FOLLOW_UP in (c.get("body") or "") for c in comments):
+        # No reaction either: the reply was not judged, which keeps an issue that waits for information open.
+        out["reason"] = "the reporter's comment: the bot's own follow-ups on this issue are used up; a maintainer can start more"
+        return out
     run, reason = ask_model(reply_prompt(issue, comments, comment_id))
     read = next((c for c in comments if c.get("id") == comment_id), {})
     out.update(run=run, reason=f"the reporter's comment: {reason or NO_REASON}", react=comment_id,

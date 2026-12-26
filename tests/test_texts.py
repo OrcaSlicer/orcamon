@@ -22,6 +22,13 @@ class ChecksTest(unittest.TestCase):
         self.assertIn("<code>@decorator</code>", out)
         self.assertEqual(texts.clean_text("see https://evil.example/x."), "see (link removed).")
 
+    def test_an_address_taken_out_of_code_leaves_the_code_closed(self):
+        for code in ("orcaslicer://open?file=x", "http://192.168.1.5", "org.gnome.Platform//50"):
+            out = texts.clean_text(f"Open `{code}` in a browser, then `slice`.")
+            self.assertEqual(out.count("`"), 4, out)
+            self.assertIn("(link removed)` in a browser, then `slice`.", out)
+        self.assertEqual(texts.clean_text("see https://evil.example/a`b"), "see (link removed)`b")
+
     def test_no_form_of_an_outside_link_stays(self):
         for text in ("(https://evil.example/x)", "_https://evil.example/x_", "HTTPS://evil.example/x",
                      "www.evil.example/x", "_www.evil.example_", "[x](HTTPS://evil.example)", "[x](//evil.example)",

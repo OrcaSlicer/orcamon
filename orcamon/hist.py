@@ -139,9 +139,10 @@ def _value_problems(key, value, spec):
 
 def not_reproduced_problems(record, run_os, fixed):
     """Why "it didn't happen here" doesn't settle the report; empty when it does. An issue closes on this
-    verdict, so it takes the reporter's file or exact steps, on an OS the report is from. A merged fix
-    that is in the tested build (fixed) stands in for both: then not seeing the bug is what's expected.
-    A bug that only shows sometimes, or a question still open for the reporter, is never settled."""
+    verdict, so it takes the reporter's file or exact steps, on an OS the report is from. fixed stands in
+    for both: a merged fix that is in the tested build, as then not seeing the bug is what's expected, or
+    the reporter's own word that it no longer happens (resolved_in). A bug that only shows sometimes, or
+    a question still open for the reporter, is never settled."""
     missing = [key for key in ("tested_with", "reporter_oses", "intermittent") if key not in record]
     if missing:
         return [f"a not_reproduced record needs {key}" for key in missing]
@@ -175,6 +176,16 @@ def fix_problems(record):
             "don't call the bug fixed in the comment, and choose the status without it"]
 
 
+def resolution_problems(record, number):
+    """Why the reporter's comment in resolved_in can't stand as their word that the problem is gone; empty when it
+    can. What the comment says is Claude's reading; that the reporter wrote it, on this issue, is GitHub's."""
+    if not record.get("resolved_in") or github.by_reporter(common.repo(), record["resolved_in"], number):
+        return []
+    return ["resolved_in must link the comment on this issue in which its reporter says that the problem no longer "
+            f"happens, such as https://github.com/{common.repo()}/issues/{number}#issuecomment-2, and GitHub doesn't "
+            "confirm this one: leave resolved_in out, and choose the status without it"]
+
+
 def ruling_problems(record):
     """Why a maintainer's ruling that the behaviour is by design can't be told as one; empty when it can."""
     if record.get("by_design") != "ruled" or github.by_maintainer(common.repo(), record.get("ruled_in")):
@@ -203,6 +214,9 @@ def claude_record_problems(record):
         problems.append(f"the comment is too long ({len(str(record['comment']))} > {MAX_COMMENT} characters)")
     if status != "reproduced" and record.get("by_design"):
         problems.append("by_design is for a reproduced bug: leave it out")
+    if status != "not_reproduced" and record.get("resolved_in"):
+        problems.append("resolved_in goes with not_reproduced: when the reporter says the problem is gone, that is "
+                        "the verdict")
     asked = record.get("missing_info")
     if status == "needs_info" and record.get("fixed_by") and isinstance(asked, list) and len(asked) > 1:
         problems.append("with fixed_by the bot asks the reporter to try the nightly, which is one of the two things a "
@@ -222,7 +236,8 @@ def claude_record_problems(record):
     if status == "needs_info" and not record.get("missing_info"):
         problems.append("a needs_info record needs missing_info: what the reporter should add")
     if status == "not_reproduced" and not problems:
-        problems += not_reproduced_problems(record, common.this_os(), fixed=bool(record.get("fixed_by")))
+        problems += not_reproduced_problems(record, common.this_os(),
+                                            fixed=bool(record.get("fixed_by") or record.get("resolved_in")))
     return problems
 
 
@@ -249,7 +264,9 @@ def cli_append(argv=None, stdin=None):
             record = _inline_comment(record, path)
             problems = []
             if record.get("type") == "claude":
-                problems = claude_record_problems(record) or fix_problems(record) + ruling_problems(record)
+                number = int(re.fullmatch(r"hist_(\d+)\.jsonl", os.path.basename(path)).group(1))
+                problems = claude_record_problems(record) or (
+                    fix_problems(record) + ruling_problems(record) + resolution_problems(record, number))
                 if record.get("status") == "answered" and takes_a_verdict(read(path)):
                     problems.append("this run handles a new issue, which takes a verdict: answered is for a later run")
             if problems:

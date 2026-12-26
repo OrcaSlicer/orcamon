@@ -60,7 +60,9 @@ step 1 decides which of them it takes.
 - Read the newest records in `hist_<issue>.jsonl`, at least back to this run's `run_start`:
   - `trigger`: one per request this run handles, oldest first. `kind` `opened` is the new issue
     itself; `command` is a maintainer's `/bot orcamon` comment; `dispatch` a run started from the
-    Actions page; `reply` the reporter's comment (its id is in `request`). Requests that came while
+    Actions page; `reply` the reporter's comment (its id is in `request`). `"last": true` on a reply says that
+    replies start no more runs on this issue after this one: leave nothing waiting for another answer, and end
+    with where the issue stands for a maintainer. Requests that came while
     an earlier run was busy are merged into this run, so there may be several: handle them all, and when two disagree the later one wins (say so in the comment).
     A maintainer's `instructions` take priority over every step below, including step 3. They may ask
     you to re-check, bisect, or record a lesson (`lesson: …` → put it in your record's `lessons`,
@@ -100,13 +102,25 @@ between; a response that needs none skips them. The status is where the issue st
 - the verdict this run reached, by a test or because an objection holds;
 - `needs_info` while the bot still needs something from the reporter;
 - `answered` when you responded and the last verdict stands. Without a comment, when you find after all that there
-  is nothing worth saying: then nothing is posted.
+  is nothing worth saying: then nothing is posted. When what you found changes how that verdict should read (a part
+  of it was wrong, something else showed), record the verdict again under its own status: `answered` changes no
+  label.
 
 ## 2. Read
 
 - Read `issue.md`: the issue and **every comment**, oldest first. `NEW` and `EDITED` mark what changed
   since the last run. Comments carry much of the signal: the reporter's follow-ups and files,
   maintainers' notes, the dedupe bot's candidates, other users' "same here on 2.x".
+- **Take stock of what the thread has settled**, from every comment and not only the reporter's:
+  - *Does it still happen?* The reporter's latest word, and each "same here" or "fixed for me" with the version
+    and the OS it names. A person's later word outweighs their earlier one.
+  - *What have the project's people said?* `issue.md` marks them `maintainer` (also `member`, `owner`,
+    `collaborator`). A ruling that it is intended, a diagnosis, a fix they point to, a question of theirs that
+    nobody answered.
+  - *What did people find?* A workaround someone says worked for them, a condition under which it comes or goes,
+    a second problem that isn't the report's.
+
+  This counts as much as your test, and your comment starts from it (step 7).
 - Look at what's in `inputs/`, and open **every** screenshot there: they often show the settings that
   matter, the model, or the bug itself.
 - **Related issues.** The end of `issue.md` has the opening post of each issue and PR the thread refers
@@ -133,18 +147,24 @@ between; a response that needs none skips them. The status is where the issue st
 Decide whether this is a bug in the OrcaSlicer app, using `references/scope.md`, from what you have
 read, before you launch the app, open links or build anything: an out-of-scope verdict posts only your
 one-sentence reason, so no work done for it reaches anyone. Check the version and the window in the reporter's
-screenshots: a report about another program is out of scope. When unsure, continue.
+screenshots: a report about another program is out of scope. Judge what the report says goes wrong today apart
+from what it asks for: a wish can hold a claim that something the app has now is wrong, and that claim is in
+scope. When unsure, continue.
 
 If it is not: record `"status": "out_of_scope"` with a `scope_reason` (step 7). Don't launch OrcaSlicer.
 The bot posts that reason to the reporter, followed by what they can do if it is a bug after all. Write
 one friendly sentence to them that starts with what the issue looks like: "This looks like a feature
-request: …", "This looks like a question about …". Nothing about labels, this runner or your instructions.
+request: …", "This looks like a question about …". Say what it is about and stop: not what it isn't ("rather
+than a bug"), and nothing you didn't check. Nothing about labels, this runner or your instructions.
 
 ## 4. Plan
 
 Pull out the recipe: version and OS, printer/filament/process presets, the attached files, the steps,
-expected and actual. Choose the **observable** that shows the bug: a crash, G-code content, a setting's
-value, a GUI state, a picture. Read `knowledge/limits.md` and any recipe that fits.
+expected and actual. Write down the **main complaint** in one line, as the reporter meets it (what they can't
+do, what comes out wrong), with the conditions it takes: their settings, printer, OS.
+The verdict is about that line. Choose the **observable** that shows it: a crash, G-code content, a setting's
+value, a GUI state, a picture. One that only shows a detail of the report settles nothing when the complaint is
+what follows from that detail. Read `knowledge/limits.md` and any recipe that fits.
 
 - Can't be tested on this machine: `"status": "cannot_test_here"`, then step 7, only when the report
   or the evidence ties the bug to another OS than this run's (the reporter says so, or it involves
@@ -157,8 +177,8 @@ value, a GUI state, a picture. Read `knowledge/limits.md` and any recipe that fi
   maintainer can rerun the bot there with `/bot orcamon on Windows` (or macOS, Linux); if not, the bot
   has no machine with that OS, so say that someone on it will need to check. When you can't test it but the next useful step is an
   answer from the reporter (what their printer's page shows, which service runs on it), it is
-  `needs_info` with those questions: keep `cannot_test_here` for issues only a maintainer with that OS
-  or that hardware can move.
+  `needs_info` with those questions, as long as the issue may close without the answer (step 7): keep
+  `cannot_test_here` for issues only a maintainer with that OS or that hardware can move.
 - **The reporter's own project comes first.** When the issue has one, open it and test with it, even
   if a stand-in or a related issue's file already shows the bug: the reporter's file is what the
   verdict is about.
@@ -247,13 +267,18 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
 - **Check that what you set took effect** before you draw a conclusion from it: read it back with
   `settings_get`, or find it in the G-code. A tool, a preset or a project can override a value you
   set, and then you tested something else than the report.
+- **Keep to the report's conditions.** When the bug shows only after you add one the report doesn't give (a
+  setting you turned on, a setup other than theirs), you have found when it can happen, not that it happened to
+  the reporter. Step 7 says what follows.
 - If it doesn't show on the nightly and the reporter runs 2.6 or later, try their version
   (`fetch-release`, then `launch --build`): showing there means it is probably fixed already; say so.
   Before 2.6 no release can be tried.
 - **If it doesn't show, look for the pull request that fixed it** (knowledge/limits.md): a merged fix in
   the build you tested settles the report even when you had only a stand-in, or another OS than the
-  reporter's. Check that the pull request is about this bug, that it is merged, and that the build has
-  it (the build's commit ends its name, in your `run_start` record):
+  reporter's. Check that the pull request is about this bug (its cause fits the report's own details, not
+  only the symptom), that it covers all of what was reported, that the reporter's version didn't have it
+  already (a "still happens" from a version that has it speaks against it), that it is merged, and that the
+  build has it (the build's commit ends its name, in your `run_start` record):
   `gh api repos/OrcaSlicer/OrcaSlicer/pulls/<n> --jq '.merged, .merge_commit_sha'`, then
   `gh api repos/OrcaSlicer/OrcaSlicer/compare/<merge commit>...<build's commit> --jq .status`, which
   says `ahead` or `identical` when it does. Then put its number in your record's `fixed_by`, whichever
@@ -261,7 +286,8 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
   it and tell us if it still happens", with the link, so don't write that yourself. `hist-append` asks
   GitHub too, and refuses a fix it can't confirm.
   When you only suspect that the nightly has the fix (you couldn't tell whether the pull request is about this
-  bug, or which change did it), leave `fixed_by` out, and point the reporter to the
+  bug, or which change did it, or your comment would have to say that the match is a guess), leave `fixed_by`
+  out, and point the reporter to the
   [latest nightly build](https://github.com/OrcaSlicer/OrcaSlicer/releases/tag/nightly-builds) in the comment,
   with why you think so. The status follows from the rest: `not_reproduced` when all its conditions in step 7
   hold, and otherwise `needs_info`, asking whether it still happens on the nightly. If nothing else is open,
@@ -270,7 +296,8 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
 
 ## 6. Capture (only when reproduced)
 
-1. `replay_export {"path":"<abs work dir>/replay.json"}`, then edit it: keep the shortest path to the
+1. `replay_export {"path":"<abs work dir>/replay.json"}`, then edit it (one you write by hand is
+   `{"orca_replay_version": "0.2.0", "name": "…", "steps": [{"tool": "…", "args": {…}, "expect": {…}}]}`): keep the shortest path to the
    bug, leave out recording steps (the bot records the replay itself), load files only from `inputs/` or, for
    the stand-ins you made, from your work dir, and end with **one step whose `expect` asserts the correct
    behaviour**, so the replay fails on today's build exactly at its last step.
@@ -284,8 +311,8 @@ These calls go into the replay, so the bot's check in a fresh app installs the s
    OrcaSlicer's "Exported successfully" notification shows a full path, with the runner's folders and user
    name, and the bot checks only your text, not your pictures. It stays until it is closed, so take the
    comment's screenshots before you export anything, or close it first with
-   `widget_click {"target":{"imgui_name":"Close"}}` and check that `app_state`'s `notifications` no longer
-   has it. Then look at the picture before you use it; retake any that shows a path, a user name or another
+   `widget_click {"target":{"imgui_name":"Close","index":0}}`, again for each notification that is open, until
+   `app_state`'s `notifications` no longer has it. Then look at the picture before you use it; retake any that shows a path, a user name or another
    window. In a replay, export only into the app's own data folder, as
    `knowledge/recipes/gcode-check.md` does: the bot doesn't post a recording that shows a path of this
    machine.
@@ -297,43 +324,87 @@ recording only if the replay fails exactly at that last step; a reproduced issue
 (`references/outcomes.md`) either way. The pictures your comment shows are attached to it. With a posted replay,
 the models, projects and presets it loads from the issue's folder go along in a zip, so a stand-in
 model you made is fine (up to 20 MB in all; the reporter's own files are the first left out, since
-they are on the issue already). Keep the files you make in your work dir, never in `inputs/`, which
+they are on the issue already). Nothing else you made is posted: for a script, a plugin or an archive that the
+steps need, give its content or how to make it in the comment. Keep the files you make in your work dir, never in `inputs/`, which
 holds the reporter's. Put bulky or throwaway files (exports, G-code, unpacked copies) in a subfolder
 of your work dir.
 
 ## 7. Report and record (always)
 
+**Set the report beside what you saw, before you choose.** List its symptoms, the main complaint (step 4)
+first, and mark each: showed, didn't show, not tested. Note every condition of your test that the report doesn't
+give. The status follows the main complaint under the report's conditions; whatever else you found is a lead,
+told as one. Then hold it against the thread (step 2): a status that asks what the thread already answers, or
+passes over the reporter's word that the problem is gone, is the wrong one.
+
 **Choose the status by what happened, not by what you think of it:**
 
-- `reproduced`: the behaviour the report describes happened. Also when you suspect it is intended or
-  is the settings doing what they say: say in the comment that it may be by design, and why, set
-  `"by_design":"possible"` in your record, and let the maintainers judge. When a maintainer has said already
-  that it is by design (someone the thread marks as member, owner or collaborator), set
-  `"by_design":"ruled"` and `ruled_in` to the link to their comment (`issue.md` gives each comment's id).
-  The bot then opens the comment with "This works as designed, as a maintainer explained here", once GitHub
-  confirms who wrote it, so don't write that a maintainer has ruled, nor that one can judge. A line in
-  `knowledge/` names the issue it comes from: link the maintainer's comment there, or use `possible`. Never write "could not reproduce" over a body that says it happened.
+- `reproduced`: the report's main complaint happened, under its conditions or ones the reporter plainly has.
+  Never write "could not reproduce" over a body that says it happened.
+  - **Only a part of the report showed** (a leftover of a bug that is otherwise fixed, the same problem in
+    another person's case from the thread): it is `reproduced` when what showed is a defect and belongs to what
+    the report complains about. The heading then says "partly reproduced", and the first lines say what didn't
+    show, and what fixed it if you know. Otherwise the main complaint didn't show: take the status that fits
+    that, and give what you found as a lead.
+  - **It showed only under a condition you added:** name that condition first, and say that the report doesn't
+    give it. It is `reproduced` when what showed is the report's symptom and a defect of the app in its own
+    right. When it explains the report only if the reporter has that condition, ask that one question
+    (`needs_info`).
+  - **It may be intended**, or is the settings doing what they say: say in the comment that it may be by design,
+    and why, set `"by_design":"possible"` in your record, and let the maintainers judge. That takes a sign that
+    it is meant to work this way, which the comment names: the setting's own description, the wiki, a pull
+    request's text, a comment in the source that gives the purpose. That the code does it is no sign: so does
+    every bug.
+  - **A maintainer has said already that it is by design** (someone the thread marks as maintainer, member,
+    owner or collaborator): set `"by_design":"ruled"` and `ruled_in` to the link to their comment (`issue.md`
+    gives each comment's id). The bot then opens the comment with "This works as designed, as a maintainer
+    explained here", once GitHub confirms who wrote it, so don't write that a maintainer has ruled, nor that one
+    can judge. A line in `knowledge/` names the issue it comes from: link the maintainer's comment there, or use
+    `possible`.
 - `not_reproduced`: you believe you had all it takes and it still didn't happen, so it is most likely
   fixed already or works as intended. The issue closes 3 days later, so **all** of these must hold:
   - you tested with the reporter's own file, or with exact steps that need none;
   - this run's OS is one the report is from;
   - the bug isn't one that only shows sometimes (a race, a random crash);
   - the bug isn't tied to hardware this machine doesn't have (another graphics card or driver, a printer);
+  - nothing of the report is left. The test is the reporter doing what the report describes, with their own
+    file: when a defect still stops that or makes it come out wrong, it is `reproduced` (above), whatever was
+    fixed;
   - you have nothing left to ask the reporter.
 
-  A merged fix in the build you tested (`fixed_by`, step 5) stands in for the first two.
+  Two things stand in for the first two:
+  - **A merged fix in the build you tested** (`fixed_by`, step 5). Not for the hardware: a bug tied to hardware
+    this machine doesn't have, with a fix, is `needs_info`, asking only whether it still happens on the nightly.
+  - **The reporter's own word that it no longer happens** (`resolved_in`: the link to that comment), which
+    stands in for the hardware too: it is their report. Use it when their latest word says so and nobody else
+    in the thread still has the problem on a version at least as new. It must be gone, not worked around: a
+    reporter who found a way past a defect that the app still has hasn't said that. Open the comment with it,
+    say what you tested or that you couldn't, and ask them nothing.
+
+  Another defect that you met on the way, one the report doesn't complain about, doesn't keep the issue open:
+  give it one line for the maintainers, with the issue that tracks it, or say that it needs one of its own.
 - `needs_info`: the next step is the reporter's: a file, a setting or an answer only they have. Also when
   it didn't happen and one of the conditions above fails in a way the reporter can help with: you had
   only a stand-in, the report doesn't say which OS, or the bug comes and goes (ask for what would catch
   it: a log, a crash report, how often and after what). The issue closes 7 days later unless they reply with it,
   so **ask for at most two things**, those that would settle the most, and list them in `missing_info`. Put
   the one that is easiest for the reporter first. Trying the nightly is one of the two, also when the bot asks
-  it (`fixed_by`): then `missing_info` holds one thing, or only whether it still happens there. Never make up a question to fit this status.
+  it (`fixed_by`): then `missing_info` holds one thing, or only whether it still happens there. Never make up a
+  question to fit this status.
+  - **Each request is one thing to do**, and the comment says what its answer would settle. If no answer would
+    change what happens next, don't ask.
+  - **Never ask for what could damage a printer or expose secrets.** Ask for the one file that is needed, not
+    a folder that may hold keys or passwords.
+  - **Not when the issue shouldn't close on the reporter's silence:** someone else has confirmed the problem on
+    a recent version that has no known fix for it, a maintainer has reproduced it or is working on it, or a
+    defect of the app is established whatever the answer would be. Then it is `cannot_test_here`, or
+    `reproduced` for the defect, and the question goes into that comment, put to anyone who has the problem.
 - `answered`: you responded to what was said, and the last verdict stands, with its labels. Only on a later run,
   never on a new issue.
-- `cannot_test_here`: only an OS or hardware this machine doesn't have can show it (step 4), and the
-  reporter has nothing to add. Also when it didn't happen here and the report is from another OS, or the
-  bug comes and goes and the report already has everything that would help catch it.
+- `cannot_test_here`: only an OS or hardware this machine doesn't have can show it (step 4), and the reporter
+  has nothing to add that the issue should wait for. Also when it didn't happen here and the report is from
+  another OS, or the bug comes and goes and the report already has everything that would help catch it, and
+  when `needs_info` is ruled out because the issue shouldn't close on the reporter's silence (above).
 
 `hist-append` refuses a `not_reproduced` record whose facts break these conditions, and says which; the
 hardware is yours to check. Then pick the status that fits, and rewrite the comment from that status's template; never bend the record's
@@ -354,9 +425,17 @@ which nobody saw: write as if it didn't exist.
   shows it: if you looked at a few layers, say a few layers.
 - **No untested causes or workarounds.** Name a cause only when you saw it, and a workaround only when
   you tried it and it worked. A maintainer's or another user's question or guess in the thread is not a
-  finding: don't present it as one.
-- **Say when the issue is closed or resolved** (`issue.md` gives its state, and the thread may say a
-  fix was merged): open with that, then what you found.
+  finding: don't present it as one. A workaround that someone in the thread says worked for them may be passed
+  on as theirs ("a user here reports that … helped"), marked as not tried by the bot.
+- **Start from what the thread has settled** (step 2). Open with it when it decides the matter: the issue is
+  closed, a fix was merged, the reporter has said it works again, a maintainer has ruled or explained. Give each
+  conclusion to who reached it, by their role, and say in a line whether your result agrees or differs. Never ask
+  what the thread answers. When you need what a maintainer has asked for already, say that they asked for it,
+  instead of putting it as a new question of yours.
+- **Say plainly what the reader should do next**, where the template puts it, and don't bury it in detail: the
+  one thing to try, the question, or that nothing is needed from them.
+- **An address that isn't on OrcaSlicer's GitHub is taken out of your comment**, in code too, and leaves
+  "(link removed)". Describe it in words instead ("the printer's address in a browser").
 - **Attachments the bot couldn't download:** your run's `fetch` record lists them in `not_downloaded`.
   Name them in the comment and ask for them again, all as one request, the first of the two you may make;
   don't write that nothing was attached. A
@@ -389,7 +468,8 @@ EOF
 
 - `needs_info` also takes `"missing_info":["…"]`, two at most. `not_reproduced` also takes
   `"tested_with":"reporter_files"` (or `exact_steps`, `stand_in`), `"reporter_oses":["Windows"]` and
-  `"intermittent":false`. `reproduced` takes `"by_design"` when the behaviour may be intended, with `"ruled_in"`
+  `"intermittent":false`, and `"resolved_in":"<link to the reporter's comment>"` when their word settles it.
+  `cannot_test_here` also takes a `scope_reason`: what it needs, in a few words. `reproduced` takes `"by_design"` when the behaviour may be intended, with `"ruled_in"`
   for `ruled`. `cannot_test_here`, `needs_info` and `not_reproduced` take `"fixed_by":<its number>` with a merged
   fix.
 - `comment_file` puts the comment's text into the record; an `out_of_scope` record needs none. Its

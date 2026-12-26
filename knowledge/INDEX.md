@@ -13,7 +13,9 @@ most. The retrospective (`/orcamon-retro`) maintains it; maintainers teach it wi
 - `recipes/`: replay snippets that worked, one file per recipe.
   - `recipes/gcode-check.md`: check the exported G-code inside a replay.
   - `recipes/printer-host.md`: uploads, the send dialog and the Device tab without a printer, with the
-    stand-in printer in `recipes/fake_printer.py`.
+    stand-in printer in `recipes/fake_printer.py`, and what a stand-in shows.
+  - `recipes/real-input.md`: real mouse and keyboard input on Linux, for focus, shortcut and mouse-capture bugs, with
+    `recipes/real_input.py`.
 
 ## Top rules
 
@@ -23,3 +25,5 @@ most. The retrospective (`/orcamon-retro`) maintains it; maintainers teach it wi
 4. Stay in the issue's folder and use absolute paths.
 5. The record's `classification` is one of `bug`, `crash`, `feature`, `question`, `support`, `duplicate`,
    `other`; `hist-append` refuses a record the schema doesn't allow, and says why.
+6. The verdict is about the report's main complaint, under the report's conditions, and it starts from what the
+   thread has already settled. What you saw beside that is a lead, told as one.

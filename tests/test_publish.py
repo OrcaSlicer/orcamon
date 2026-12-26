@@ -175,6 +175,8 @@ class ComposeTest(TempHome):
         body = self.ending("needs_info", True)
         self.assertIn(labels.NEEDS_INFO_MARK, body)
         self.assertIn("closed automatically in 7 days unless you reply with what's asked for above", body)
+        self.assertIn("Others who have this problem can keep the issue open by commenting, ideally with the same details from "
+                      "their own setup.", body)
         body = self.ending("answered", True)
         self.assertIn(labels.NEEDS_INFO_MARK + "\nThe bot still needs what it asked for earlier", body)
         self.assertIn("closed automatically in 7 days unless you reply with it", body)
@@ -186,6 +188,14 @@ class ComposeTest(TempHome):
             self.assertNotIn("closed automatically", body)
 
 
+    def test_the_last_follow_up_says_who_takes_it_from_here(self):
+        record = {"status": "needs_info", "comment": "### 🤖 orcamon\n\nHi."}
+        body, _ = publish.compose(record, {}, self.edir, self.idir, "7", None, closes=True, last_follow_up=True)
+        self.assertIn(texts.LAST_FOLLOW_UP, body)
+        self.assertLess(body.index(texts.LAST_FOLLOW_UP), body.index("closed automatically"))
+        self.assertEqual(texts.clean_text(texts.LAST_FOLLOW_UP), texts.LAST_FOLLOW_UP)
+        self.assertNotIn(texts.LAST_FOLLOW_UP, publish.compose(record, {}, self.edir, self.idir, "7", None)[0])
+
     def test_a_confirmed_fix_points_to_the_nightly(self):
         body, _ = publish.compose({"status": "needs_info", "comment": "### 🤖 orcamon\n\nHi."}, {}, self.edir, self.idir,
                                   "7", None, closes=True, fix=18201)
@@ -194,6 +204,13 @@ class ComposeTest(TempHome):
         self.assertIn(line, body)
         self.assertLess(body.index(line), body.index("closed automatically"))
         self.assertEqual(texts.clean_text(line), line)
+        # The reporter has said that it is gone: the fix is named, and nothing is asked of them.
+        record = {"status": "not_reproduced", "comment": "### 🤖 orcamon: this looks resolved\n\nYou wrote that it works."}
+        body, _ = publish.compose(record, {}, self.edir, self.idir, "7", None, closes=True, fix=18201, resolved=True)
+        self.assertIn("**The fix is #18201**, which the [latest nightly build](", body)
+        self.assertNotIn("Please try it", body)
+        self.assertEqual(texts.clean_text(texts.fixed_in_nightly(18201, confirmed=True)),
+                         texts.fixed_in_nightly(18201, confirmed=True))
 
     def test_only_pictures_and_videos_are_posted(self):
         secret = "ghp_" + "a" * 36
@@ -380,7 +397,8 @@ class WillCloseTest(TempHome):
         issue = {"state": state, "body": body + (" and a file" if edited else ""), "labels": [{"name": n} for n in names]}
         with mock.patch.object(github, "merged_into", return_value=merged) as self.asked, \
                 mock.patch.object(github, "get_all", return_value=[first, *results, *later]):
-            return publish.will_close(record, issue, "o/r", 42, publish.confirmed_fix(record, "o/r", build), **kw)
+            fix = kw.pop("fix", None) or publish.confirmed_fix(record, "o/r", build)
+            return publish.will_close(record, issue, "o/r", 42, fix, **kw)
 
     def setUp(self):
         super().setUp()
@@ -462,6 +480,20 @@ class WillCloseTest(TempHome):
         self.assertFalse(self.closes(elsewhere, merged=True, build="v2.6.0"))
         self.assertFalse(self.closes(dict(elsewhere, intermittent=True), merged=True))
         self.assertTrue(self.closes(self.not_reproduced(fixed_by=5), merged=False))  # settled without the fix
+
+    def test_the_reporters_word_counts_once_github_says_it_is_theirs(self):
+        url = "https://github.com/o/r/issues/42#issuecomment-8"
+        elsewhere = self.not_reproduced(tested_with="stand_in", reporter_oses=[self.OTHER], resolved_in=url)
+
+        def closes(record, theirs=True, **kw):
+            with mock.patch.object(github, "by_reporter", return_value=theirs) as self.who:
+                return self.closes(record, fix=publish.confirmed_resolution(record, "o/r", 42) or None, **kw)
+        self.assertTrue(closes(elsewhere, oses=[self.OTHER]))
+        self.who.assert_called_once_with("o/r", url, 42)
+        self.assertFalse(closes(elsewhere, theirs=False, oses=[self.OTHER]))
+        self.assertFalse(closes(dict(elsewhere, intermittent=True)))
+        self.assertFalse(closes(dict(elsewhere, status="needs_info", missing_info=["x"]), names=[labels.VERIFIED]))
+        self.who.assert_not_called()  # only a result that says it is gone asks
 
     def test_only_a_fix_in_the_tested_build_is_told_to_the_reporter(self):
         def fix(merged=True, build=self.BUILD, **record):
@@ -606,6 +638,41 @@ class PublishMainTest(TempHome):
         rec = self.published()
         self.assertEqual((rec["comment_url"], rec["handled"]), ("https://github.com/x#c", ["opened", "111"]))
         self.assertIn("Need the 3MF", rec["body"])
+
+    def test_a_verdict_takes_the_bots_own_request_off(self):
+        asked = {"type": "published", "status": "needs_info", "labels": [labels.NEEDS_INFO], "body": "Need the 3MF."}
+        still = {"type": "published", "status": "answered", "labels": [], "body": "Still need it."}
+
+        def moved_on(status, *earlier):
+            records = [dict(r, run=str(i)) for i, r in enumerate(earlier)]
+            return publish.moved_on_from_request(records, "7", status)
+        for status in ("reproduced", "not_reproduced", "cannot_test_here", "out_of_scope"):
+            self.assertTrue(moved_on(status, asked, still), status)  # an answer left the request standing
+        for status in ("needs_info", "answered"):
+            self.assertFalse(moved_on(status, asked))
+        self.assertFalse(moved_on("reproduced"))  # a label the bot didn't put on is the maintainers'
+        self.assertFalse(moved_on("reproduced", asked, dict(asked, status="cannot_test_here")))
+        self.assertFalse(moved_on("reproduced", dict(asked, dry_run=True)))
+        hist.append(hist.path_for(42), asked, "6")
+        claude_record(42, "7", status="reproduced", comment="### 🤖 orcamon\n\nIt crashes.")
+        issue = {"labels": [{"name": labels.NEEDS_INFO}]}
+        with mock.patch.object(publish, "post_comment", return_value=("https://github.com/x#c", True)), \
+                mock.patch.object(github, "get", return_value=issue), mock.patch.object(github, "react"), \
+                mock.patch.object(labels, "apply") as apply:
+            self.assertEqual(publish.main([]), 0)
+        self.assertIn(labels.NEEDS_INFO, apply.call_args[0][4])
+        self.assertEqual(apply.call_args[0][3], ["bug", "bot_verified"])
+
+    def test_the_last_reply_that_starts_a_run_is_answered_as_the_last(self):
+        os.environ["ORCAMON_REQUESTS"] = "reply-55"
+        hist.append(hist.path_for(42), {"type": "trigger", "request": "reply-55", "kind": "reply", "last": True}, "7")
+        claude_record(42, "7", status="cannot_test_here", scope_reason="a printer",
+                      comment="### 🤖 orcamon: can't test this here\n\nIt needs the printer.")
+        with mock.patch.object(publish, "post_comment", return_value=("https://github.com/x#c", True)) as post, \
+                mock.patch.object(github, "get", return_value={"state": "open", "labels": []}), \
+                mock.patch.object(github, "react"), mock.patch.object(labels, "apply"):
+            self.assertEqual(publish.main([]), 0)
+        self.assertIn("It needs the printer.\n\n" + texts.LAST_FOLLOW_UP, post.call_args[0][2])
 
     def test_an_answer_keeps_the_labels_and_closes_nothing(self):
         claude_record(42, "7", status="answered", comment="### 🤖 orcamon: about your question\n\nUnder Help.")
@@ -863,10 +930,35 @@ class PublishMainTest(TempHome):
         self.assertIsNone(design(by_design=["ruled"]))
         for other in ("needs_info", "not_reproduced", "cannot_test_here"):  # these may say that the nightly has a fix
             self.assertIsNone(design(status=other))
-        for wrong in ({"author_association": "NONE"}, {"author_association": "CONTRIBUTOR"}, {"user": {"type": "Bot"}},
-                      {"issue_url": "https://api.github.com/x/issues/142"}, {"link": None},
-                      {"link": url.replace("OrcaSlicer/OrcaSlicer", "evil/x")}, {"link": url + "\nx"}):
-            self.assertEqual(design(**wrong), "possible", wrong)
+        with mock.patch.object(github, "permission", return_value="read"):
+            for wrong in ({"author_association": "NONE"}, {"author_association": "CONTRIBUTOR"}, {"user": {"type": "Bot"}},
+                          {"issue_url": "https://api.github.com/x/issues/142"}, {"link": None},
+                          {"link": url.replace("OrcaSlicer/OrcaSlicer", "evil/x")}, {"link": url + "\nx"}):
+                self.assertEqual(design(**wrong), "possible", wrong)
+        # A member who keeps their membership private shows as a contributor: their permission tells.
+        private = {"user": {"type": "User", "login": "m"}, "author_association": "CONTRIBUTOR"}
+        with mock.patch.object(github, "permission", return_value="write") as asked:
+            self.assertEqual(design(**private), "ruled")
+        asked.assert_called_once_with("OrcaSlicer/OrcaSlicer", "m")
+        with mock.patch.object(github, "permission", side_effect=github.GitHubError(403, "x")):
+            self.assertEqual(design(**private), "possible")
+
+    def test_the_reporters_comment_is_theirs_once_github_says_so(self):
+        url = "https://github.com/o/r/issues/42#issuecomment-8"
+        comment = {"user": {"type": "User", "id": 5}, "issue_url": "https://api.github.com/x/issues/42"}
+
+        def theirs(link=url, number=42, opened_by=5, **change):
+            answers = {"repos/o/r/issues/comments/8": {**comment, **change}, "repos/o/r/issues/42": {"user": {"id": opened_by}}}
+            with mock.patch.object(github, "get", side_effect=lambda path, **kw: answers[path]):
+                return github.by_reporter("o/r", link, number)
+        self.assertTrue(theirs())
+        self.assertFalse(theirs(opened_by=6))
+        self.assertFalse(theirs(number=43))  # a comment on another issue
+        self.assertFalse(theirs(user={"type": "Bot", "id": 5}))
+        self.assertFalse(theirs(link=url.replace("o/r", "evil/x")))
+        self.assertFalse(theirs(link=None))
+        with mock.patch.object(github, "get", side_effect=github.GitHubError(502, "x")):
+            self.assertFalse(github.by_reporter("o/r", url, 42))
         with mock.patch.object(github, "get", side_effect=github.GitHubError(502, "x")):
             self.assertEqual(publish.design({"status": "reproduced", "by_design": "ruled", "ruled_in": url},
                                             "OrcaSlicer/OrcaSlicer"), "possible")

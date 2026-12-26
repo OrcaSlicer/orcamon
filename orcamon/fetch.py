@@ -35,6 +35,7 @@ EXT_BY_TYPE = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "
                "video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm", "application/zip": ".zip",
                "text/plain": ".txt", "application/pdf": ".pdf"}
 MAX_LINKED = 5
+MAX_ROLE_CHECKS = 40  # commenters a run asks GitHub about, to tell the repository's people among them
 # A zip's folder is named after the zip; one named like a file (bracket.3mf.zip) gets "-unzipped", so
 # the folder is never mistaken for the file inside it.
 FILE_SUFFIXES = sanitize.ZIP_SUFFIXES + sanitize.TEXT_SUFFIXES + (".stl", ".step", ".stp", ".obj", ".amf", ".svg")
@@ -86,10 +87,38 @@ def mark(created, updated, since):
     return ""
 
 
-def author(item):
+def maintainers(repo, items):
+    """The logins, among those who wrote items (the issue and its comments), of the repository's people
+    (github.maintains). Each person is asked about once; those GitHub marks as contributors come first, as a member
+    with a private membership shows as one, and after MAX_ROLE_CHECKS the rest go by GitHub's mark alone. So do
+    all of them without a token, which the question takes, and once GitHub refuses to answer."""
+    found, asked = set(), {}
+    for item in items:
+        u = item.get("user") or {}
+        login, association = u.get("login"), item.get("author_association")
+        if not login or u.get("type") == "Bot":
+            continue
+        if association in ("OWNER", "MEMBER", "COLLABORATOR"):
+            found.add(login)
+        else:
+            asked.setdefault(login, association)
+    by_mark = sorted((login for login in asked if login not in found), key=lambda login: asked[login] != "CONTRIBUTOR")
+    for login in by_mark[:MAX_ROLE_CHECKS] if github.token() else ():
+        try:
+            if github.permission(repo, login) in github.WRITERS:
+                found.add(login)
+        except (github.GitHubError, OSError) as e:
+            common.log(f"couldn't ask who can write to the repository ({str(e)[:120]}): going by GitHub's marks")
+            break
+    return found
+
+
+def author(item, maintainers=()):
     u = item.get("user") or {}
     who = u.get("login", "?")
     tags = [item.get("author_association", "").lower() or "none"]
+    if who in maintainers:
+        tags.append("maintainer")
     if u.get("type") == "Bot":
         tags.append("bot")
     if (item.get("body") or "").lstrip().startswith(BOT_PREFIXES):
@@ -97,17 +126,17 @@ def author(item):
     return f"{who} ({', '.join(tags)})"
 
 
-def render_issue(issue, comments, since, linked=(), links=()):
+def render_issue(issue, comments, since, linked=(), links=(), maintainers=()):
     labels = ", ".join(lbl["name"] for lbl in issue.get("labels", [])) or "none"
     lines = [f"# #{issue['number']}: {issue['title']}", "",
              f"State: {issue['state']}{' (locked)' if issue.get('locked') else ''} · Labels: {labels} · "
-             f"Author: {author(issue)} · Opened: {issue['created_at']}"
+             f"Author: {author(issue, maintainers)} · Opened: {issue['created_at']}"
              f"{mark(issue['created_at'], None, since)}", ""]
     if since is not None:
         lines += [f"NEW / EDITED marks what changed since the last run ({common.iso(since)}).", ""]
     lines += [(issue.get("body") or "(no description)").strip(), "", "---", f"## Comments ({len(comments)})", ""]
     for c in comments:
-        lines += [f"### {author(c)} · {c['created_at']}{mark(c['created_at'], c.get('updated_at'), since)}"
+        lines += [f"### {author(c, maintainers)} · {c['created_at']}{mark(c['created_at'], c.get('updated_at'), since)}"
                   f" · comment {c['id']}", "", (c.get("body") or "").strip(), ""]
     if linked:
         lines += ["---", "## Issues and pull requests this thread refers to", ""]
@@ -368,7 +397,8 @@ def fetch_thread(number, repo, since):
             linked.append(item)
     common.write_json(common.issue_json(number), {"fetched_at": common.iso(common.utcnow()),
                                                   "issue": issue, "comments": comments})
-    common.write_text(os.path.join(idir, "issue.md"), render_issue(issue, comments, since, linked, links))
+    common.write_text(os.path.join(idir, "issue.md"),
+                      render_issue(issue, comments, since, linked, links, maintainers(repo, [issue] + comments)))
     items = [(u, src) for t, src in texts for u in attachment_urls(t)]
     got, skipped = fetch_attachments(os.path.join(idir, "inputs"), items)
     changed = [c["id"] for c in comments if since is None

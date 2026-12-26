@@ -162,19 +162,55 @@ def remove_label(repo, number, name):
             raise
 
 
-def by_maintainer(repo, url):
-    """Whether url is a comment on an issue or a pull request of repo by one of its people: an owner, a member
-    or a collaborator, as GitHub marks them. False when GitHub can't say."""
+def linked_comment(repo, url):
+    """(the issue's or pull request's number, the comment) that url links on repo: a person's comment that belongs to
+    that issue, as GitHub has it. (None, None) when url isn't such a link, or GitHub can't say."""
     m = re.fullmatch(rf"https://github\.com/{re.escape(repo)}/(?:issues|pull)/(\d+)#issuecomment-(\d+)", str(url), re.I)
     if not m:
-        return False
+        return None, None
     try:
         data = get(f"repos/{repo}/issues/comments/{m.group(2)}") or {}
     except (GitHubError, OSError) as e:
         common.log(f"couldn't check who wrote comment {m.group(2)} ({str(e)[:120]})")
+        return None, None
+    if (data.get("user") or {}).get("type") != "User" or not str(data.get("issue_url")).endswith(f"/issues/{m.group(1)}"):
+        return None, None
+    return int(m.group(1)), data
+
+
+def maintains(repo, user, association=None):
+    """Whether user is one of repo's people. GitHub marks an owner, a member or a collaborator on what they write
+    (association), but a member whose membership is private shows as a contributor to a token from outside the
+    organization, as the bot's are. So the user's permission on the repo counts too: write and above. False when
+    GitHub can't say."""
+    if association in ("OWNER", "MEMBER", "COLLABORATOR"):
+        return True
+    try:
+        return bool(user) and permission(repo, user) in WRITERS
+    except (GitHubError, OSError) as e:
+        common.log(f"couldn't check a commenter's permission ({str(e)[:120]})")
         return False
-    return ((data.get("user") or {}).get("type") == "User" and str(data.get("issue_url")).endswith(f"/issues/{m.group(1)}")
-            and data.get("author_association") in ("OWNER", "MEMBER", "COLLABORATOR"))
+
+
+def by_maintainer(repo, url):
+    """Whether url is a comment on an issue or a pull request of repo by one of its people (maintains). False when
+    GitHub can't say."""
+    _, data = linked_comment(repo, url)
+    return bool(data) and maintains(repo, (data.get("user") or {}).get("login"), data.get("author_association"))
+
+
+def by_reporter(repo, url, number):
+    """Whether url is a comment on issue number of repo by the person who opened that issue. False when GitHub
+    can't say."""
+    linked, data = linked_comment(repo, url)
+    if not data or linked != int(number):
+        return False
+    try:
+        reporter = ((get(f"repos/{repo}/issues/{int(number)}") or {}).get("user") or {}).get("id")
+    except (GitHubError, OSError) as e:
+        common.log(f"couldn't check who opened #{number} ({str(e)[:120]})")
+        return False
+    return reporter is not None and (data.get("user") or {}).get("id") == reporter
 
 
 def merged_into(repo, pull, commit):

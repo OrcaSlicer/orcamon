@@ -18,5 +18,13 @@ not from the template or labels alone: reporters pick the wrong template often.
 Not out of scope, but maybe not testable here (step 4 decides): bugs only on macOS or Windows, and
 bugs in what a real printer does (`cannot_test_here`).
 
+**A wish and a fault can come in one issue.** Read what the report says goes wrong today apart from what it asks
+for. A claim about the app as it is ("this setting has no effect", "this used to work") is in scope, also on the
+feature-request form, and whatever the labels say. An annoyance with how the app is meant to work is a request.
+
+The reason you give says what the issue is about, in the reporter's terms, and stops there. It doesn't add what
+the issue is not ("rather than a bug"), which reads as a brush-off to someone who has just described a problem,
+and it claims nothing you didn't check.
+
 Duplicates: the dedupe bot may list candidates. A duplicate is still an app bug: continue, and mention
 the candidate in your report if your reproduction matches it.
