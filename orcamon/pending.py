@@ -15,7 +15,9 @@ takes it.
 
 A reply is different, as every run reads the whole thread: only the event's own comment makes one, and not
 when an earlier run has read it, when the issue was closed meanwhile, or when replies have started
-ORCAMON_MAX_REPLY_RUNS (3) runs on the issue already. Its text is never an instruction.
+ORCAMON_MAX_REPLY_RUNS (3) runs on the issue already. Its text is never an instruction. The reply that starts
+the last of those runs is marked `last`: Claude then leaves nothing waiting for another reply, and the comment
+says that a maintainer takes it from there (texts.LAST_FOLLOW_UP), which also tells the gate to start no more.
 """
 
 import datetime as dt
@@ -50,11 +52,20 @@ def reply_refused(records, issue, comment):
         return "the issue is closed"
     if read_by_a_run(records, comment["id"]):
         return "an earlier run has read it"
-    ended = {r.get("run") for r in records if r.get("type") == "claude"}  # a run that failed doesn't count
-    runs = ended & {r.get("run") for r in records if r.get("type") == "trigger" and r.get("kind") == "reply"}
-    if len(runs) >= common.env_int("ORCAMON_MAX_REPLY_RUNS", 3):
-        return f"replies have started {len(runs)} runs on this issue already; a maintainer can start more"
+    runs = reply_runs(records)
+    if runs >= max_reply_runs():
+        return f"replies have started {runs} runs on this issue already; a maintainer can start more"
     return None
+
+
+def max_reply_runs():
+    return common.env_int("ORCAMON_MAX_REPLY_RUNS", 3)
+
+
+def reply_runs(records):
+    """How many runs the reporter's replies have started on the issue. A run that failed doesn't count."""
+    ended = {r.get("run") for r in records if r.get("type") == "claude"}
+    return len(ended & {r.get("run") for r in records if r.get("type") == "trigger" and r.get("kind") == "reply"})
 
 
 def gather(records, issue, comments, repo, event_name, payload, run, roles=None):
@@ -91,7 +102,8 @@ def gather(records, issue, comments, repo, event_name, payload, run, roles=None)
     if (event_name == "issue_comment" and str(comment.get("id")) not in done | {r["id"] for r in out}
             and by_reporter(issue, comment) and not reply_refused(records, issue, comment)):
         out.append({"id": f"reply-{comment['id']}", "kind": "reply", "by": comment["user"]["login"],
-                    "created_at": comment.get("created_at"), "url": comment.get("html_url"), "instructions": ""})
+                    "created_at": comment.get("created_at"), "url": comment.get("html_url"), "instructions": "",
+                    "last": reply_runs(records) + 1 >= max_reply_runs()})
     out.sort(key=lambda r: r.get("created_at") or "")
     return out
 
@@ -99,7 +111,8 @@ def gather(records, issue, comments, repo, event_name, payload, run, roles=None)
 def trigger_record(req):
     """The history record of a request."""
     return {"type": "trigger", "request": req["id"], "kind": req["kind"], "by": req.get("by"),
-            "role": req.get("role"), "created_at": req.get("created_at"), "instructions": req.get("instructions", "")}
+            "role": req.get("role"), "created_at": req.get("created_at"), "instructions": req.get("instructions", ""),
+            **({"last": True} if req.get("last") else {})}
 
 
 def runs_today(records, today):

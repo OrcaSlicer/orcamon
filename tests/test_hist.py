@@ -160,6 +160,28 @@ class HistTest(TempHome):
         self.assertIn("only shows sometimes", problems(fixed_by=5, intermittent=True))
         self.assertIn("missing_info", problems(fixed_by=5, missing_info=["x"]))
 
+    def test_the_reporters_word_that_it_is_gone_settles_the_report(self):
+        other = next(o for o in common.OSES if o != common.this_os())
+        url = "https://github.com/OrcaSlicer/OrcaSlicer/issues/42#issuecomment-8"
+        record = {"type": "claude", "status": "not_reproduced", "classification": "bug", "summary": "s", "comment": "c",
+                  "tested_with": "stand_in", "reporter_oses": [other], "intermittent": False}
+        self.assertIn("stand-in", "; ".join(hist.claude_record_problems(record)))
+        self.assertEqual(hist.claude_record_problems(dict(record, resolved_in=url)), [])
+        self.assertIn("missing_info", hist.claude_record_problems(dict(record, resolved_in=url, missing_info=["x"]))[0])
+        asking = dict(record, status="needs_info", missing_info=["x"], resolved_in=url)
+        self.assertIn("resolved_in goes with not_reproduced", hist.claude_record_problems(asking)[0])
+        self.assertEqual(hist.resolution_problems(record, 42), [])
+        with mock.patch.object(github, "by_reporter", return_value=False) as asked:
+            self.assertIn("leave resolved_in out", hist.resolution_problems(dict(record, resolved_in=url), 42)[0])
+        asked.assert_called_once_with("OrcaSlicer/OrcaSlicer", url, 42)
+        rec, err = json.dumps(dict(record, resolved_in=url)), io.StringIO()
+        with mock.patch.object(github, "by_reporter", return_value=False), mock.patch("sys.stderr", err):
+            self.assertEqual(hist.cli_append([self.path(42), rec]), 1)
+        self.assertIn("GitHub doesn't confirm this one", err.getvalue())
+        with mock.patch.object(github, "by_reporter", return_value=True) as asked:
+            self.assertEqual(hist.cli_append([self.path(42), rec]), 0)
+        asked.assert_called_once_with("OrcaSlicer/OrcaSlicer", url, 42)
+
     def test_cli_refuses_a_fix_github_doesnt_confirm(self):
         os.environ["ORCAMON_BUILD"] = "20261221-1651-abcdef1"
         rec = json.dumps({"type": "claude", "status": "not_reproduced", "classification": "bug", "summary": "s",

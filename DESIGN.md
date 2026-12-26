@@ -111,7 +111,10 @@ links the commands it answers, without @mentions, and each gets 👍. A request 
 
 Three other limits:
 - An issue gets at most 5 runs a day.
-- Replies start at most 3 runs on an issue, not counting runs that failed. After that, it takes a maintainer.
+- Replies start at most 3 runs on an issue, not counting runs that failed. After that, it takes a maintainer. The
+  reply that starts the last of them is marked for Claude, which then leaves nothing waiting for another answer, and
+  `publish` adds a line to that comment: this was the bot's last follow-up of its own. The gate looks for that line,
+  so a later reply gets no run and no reaction, instead of a 🚀 that nothing follows.
 - A brand-new issue waits until it is 2 minutes old, so the reporter's first edits land.
 
 ## The machine's cache
@@ -216,17 +219,25 @@ it can't be read with the bot's token: a `claude setup-token` login is inference
 A reproduction counts on Claude's screenshots and account alone; the replay is extra evidence, and a
 replay that doesn't show the bug isn't posted. The `bot_` labels show the latest run's verdict, so
 each run takes the others off. The bot never removes `bug` or `Need more information`: they are the
-maintainers' labels. The bot creates its own labels the first time it needs them.
+maintainers' labels. One exception: when the bot's own last result asked for information and this run reaches a
+verdict that asks for nothing, `Need more information` comes off, or the issue would read as waiting for the
+reporter for good. The bot creates its own labels the first time it needs them.
 
 A result that needs information, can't test the bug or didn't see it may name the merged pull request that fixes the bug. Once GitHub confirms
 that the tested nightly has it, `publish` adds a line that points the reporter to the latest nightly and asks
 whether the bug still happens there. Whether that pull request is about this bug is Claude's judgement, which
 GitHub can't confirm.
 
-`bot_may_be_intended` without `bug` takes a link to a comment by an owner, a member or a collaborator, as GitHub
-marks its author. `publish` then opens the bot's comment with that link. What the maintainer's comment says is,
-again, Claude's reading. When the link can't be confirmed, the bug counts as one that may be intended: `bug`
-stays, and the bot's comment names no ruling.
+`bot_may_be_intended` without `bug` takes a link to a comment by one of the repository's people. `publish` then
+opens the bot's comment with that link. What the maintainer's comment says is, again, Claude's reading. When the
+link can't be confirmed, the bug counts as one that may be intended: `bug` stays, and the bot's comment names no
+ruling.
+
+**Who the repository's people are.** GitHub marks an owner, a member or a collaborator on what they write, but
+shows a member whose membership is private as a plain contributor to a token from outside the organization, which
+both of the bot's are. So a commenter's permission on the repository counts too: write and above. `prepare` asks it
+for the people in a thread (up to 40, contributors first) and marks them `maintainer` in the thread Claude reads,
+so that their rulings, diagnoses and open questions are read as such; the check of a ruling's link asks it again.
 
 A comment that needs information asks for two things at most, trying the nightly included; `hist-append` refuses
 a record with more.
@@ -235,17 +246,23 @@ a record with more.
 
 An issue closes on this verdict, so not seeing the bug isn't enough. The bot must have had all it takes:
 the reporter's own file or exact steps, a run on an OS the report is from, the hardware the bug is tied
-to, a bug that doesn't come and go, and nothing left to ask. Otherwise the result is `needs_info`, when
-the reporter can supply the next step, or `cannot_test_here`, when another OS or hardware, or a
+to, a bug that doesn't come and go, nothing of the report left, and nothing left to ask. Otherwise the result is
+`needs_info`, when the reporter can supply the next step, or `cannot_test_here`, when another OS or hardware, or a
 maintainer's look at a bug that comes and goes, has to settle it. A merged fix in the tested
 nightly stands in for the file and the OS, because then not seeing the bug is what's expected. Without
 that exception, a runner fleet with one OS could never settle a report from another.
 
+The reporter's own word that the problem no longer happens stands in for them as well, and for the hardware: it
+is their report, and asking them for more, or leaving the issue open for a machine the bot doesn't have, serves
+nobody. Claude names the comment (`resolved_in`), and GitHub is asked whether the issue's author wrote it, on this
+issue. What the comment says is Claude's reading.
+
 It is checked twice. Claude's record states the facts (`tested_with`, `reporter_oses`, `intermittent`,
-`fixed_by`), and `hist-append` refuses a `not_reproduced` record they contradict, or a fix GitHub doesn't
-confirm is merged and in the build, saying why, so Claude picks another verdict before the comment says
-anything wrong. `publish` then decides on its own whether the issue may close: it compares the run's OS
-with the issue form's answer, and asks GitHub about the fix again. If either doesn't hold, or GitHub
+`fixed_by`, `resolved_in`), and `hist-append` refuses a `not_reproduced` record they contradict, a fix GitHub
+doesn't confirm is merged and in the build, or a comment that isn't the reporter's, saying why, so Claude picks
+another verdict before the comment says anything wrong. `publish` then decides on its own whether the issue may
+close: it compares the run's OS with the issue form's answer, and asks GitHub about the fix or the reporter's
+comment again. If either doesn't hold, or GitHub
 can't say, the comment goes up without the closing notice and without `bot_cant_reproduce`.
 
 ### Closing
@@ -256,7 +273,7 @@ goes by the bot's latest result comment, which carries one hidden mark ([labels.
 | Mark | The issue closes | What keeps it open |
 |---|---|---|
 | `<!-- orcamon:not_reproduced -->`, with the label `bot_cant_reproduce` | after 3 days | the reporter's 👎, or anyone's comment |
-| `<!-- orcamon:needs_info -->`, with the label `Need more information` | after 7 days | the reporter's 👎 or edit of the issue, anyone else's comment, or the reporter's reply, unless the gate found nothing to act on in it |
+| `<!-- orcamon:needs_info -->`, with the label `Need more information` | after 7 days | the reporter's 👎 or edit of the issue, anyone else's comment (the notice says so, for those who have the problem too), or the reporter's reply, unless the gate found nothing to act on in it |
 | `<!-- orcamon:result -->` | never | |
 
 `publish` leaves the notice out of either closing result when the bot missed something it was given: an
@@ -320,7 +337,7 @@ artifacts, and the [orcamon-retro](.claude/skills/orcamon-retro/SKILL.md) skill 
   logins and keyring. Claude's commands run without Claude Code's sandbox, which keeps OrcaSlicer's
   headless screen and Chrome from starting, and a run has no one to approve a command outside it. Use
   an account without personal logins, as GitHub advises for any self-hosted runner.
-- **What posts:** links only to OrcaSlicer's GitHub, no @mentions (an `@` stays as it is only in code, which is
+- **What posts:** links only to OrcaSlicer's GitHub (an address taken out of a code span leaves the span closed), no @mentions (an `@` stays as it is only in code, which is
   posted as an HTML element that GitHub reads no mention in; not in an indented code block, nor in a comment with
   any but the simplest HTML), no hidden comments, as the bot's own mark
   the results that close an issue, and nothing that looks like a credential. The gate's reason for turning an issue away goes through

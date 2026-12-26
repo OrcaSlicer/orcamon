@@ -190,11 +190,14 @@ class FetchThreadTest(TempHome):
             return self.ISSUE
         if path.endswith("/issues/1006"):
             return self.LINKED
+        if path.endswith("/permission"):
+            return {"role_name": "write" if "/m/" in path else "read"}
         raise AssertionError(path)
 
     def test_writes_the_issue_and_returns_the_fetch_record(self):
         with mock.patch.object(github, "get", side_effect=self.api), \
                 mock.patch.object(github, "get_optional", side_effect=self.api), \
+                mock.patch.object(github, "token", return_value="t"), \
                 mock.patch.object(github, "get_all", return_value=self.COMMENTS):
             rec = fetch.fetch_thread(5, "OrcaSlicer/OrcaSlicer", common.parse_iso("2026-12-01T12:00:00Z"))
         idir = common.issue_dir(5)
@@ -208,6 +211,31 @@ class FetchThreadTest(TempHome):
         self.assertEqual(common.read_json(common.issue_json(5))["comments"][0]["id"], 11)
         self.assertEqual((rec["type"], rec["new_or_edited_comments"], rec["linked"]), ("fetch", [11], [1006]))
         self.assertEqual(sorted(os.listdir(idir)), [".work", "inputs", "issue.md"])
+        # GitHub shows the bot no private membership, so who can write to the repository is asked.
+        self.assertIn("### m (none, maintainer) · 2026-12-02T00:00:00Z", md)
+        self.assertIn("Author: rep (none) · Opened", md)
+
+    def test_the_repositorys_people_are_told_apart(self):
+        def wrote(login, association, kind="User"):
+            return {"user": {"login": login, "type": kind}, "author_association": association}
+        items = [wrote("owner", "OWNER"), wrote("private", "CONTRIBUTOR"), wrote("helper", "CONTRIBUTOR"),
+                 wrote("rep", "NONE"), wrote("rep", "NONE"), wrote("github-actions", "NONE", "Bot")]
+        roles = {"private": "write", "helper": "triage", "rep": "read"}
+        token = mock.patch.object(github, "token", return_value="t")
+        with token, mock.patch.object(github, "permission", side_effect=lambda repo, login: roles[login]) as asked:
+            self.assertEqual(fetch.maintainers("o/r", items), {"owner", "private"})
+        self.assertEqual([c.args[1] for c in asked.call_args_list], ["private", "helper", "rep"])  # once each
+        with token, mock.patch.object(github, "permission", side_effect=github.GitHubError(403, "x")) as asked:
+            self.assertEqual(fetch.maintainers("o/r", items), {"owner"})  # GitHub's own mark still counts
+        asked.assert_called_once()  # and a refusal isn't asked for again
+        with mock.patch.object(github, "token", return_value=""), mock.patch.object(github, "permission") as asked:
+            self.assertEqual(fetch.maintainers("o/r", items), {"owner"})
+        asked.assert_not_called()  # a run by hand without a token keeps its few requests
+        with token, mock.patch.object(fetch, "MAX_ROLE_CHECKS", 1), \
+                mock.patch.object(github, "permission", side_effect=lambda repo, login: roles[login]) as asked:
+            fetch.maintainers("o/r", [wrote("rep", "NONE"), *items])
+        self.assertEqual([c.args[1] for c in asked.call_args_list], ["private"])  # contributors first
+        self.assertEqual(fetch.author(wrote("private", "CONTRIBUTOR"), {"private"}), "private (contributor, maintainer)")
 
 class SanitizeTest(TempHome):
     def test_text_config(self):

@@ -11,8 +11,9 @@ import re
 from . import builds, common, labels
 
 ALLOWED_LINK = re.compile(r"^https://github\.com/(OrcaSlicer/|user-attachments/)")
-# What GitHub turns into a link: an address with a scheme, without one (//host) or starting with www.
-ADDRESS = re.compile(r"(?:(?:https?:)?//|www\.)[^\s)<>\]]+", re.I)
+# What GitHub turns into a link: an address with a scheme, without one (//host) or starting with www. It ends at a
+# backtick, so that one taken out of a code span leaves the span closed.
+ADDRESS = re.compile(r"(?:(?:https?:)?//|www\.)[^\s)<>\]`]+", re.I)
 MAX_REASON = 300
 
 
@@ -119,11 +120,25 @@ def works_as_designed(comment_url):
     return f"**This works as designed**, as a maintainer explained [here]({comment_url})."
 
 
-def fixed_in_nightly(fix):
-    """What a comment says when the merged pull request fix, which the tested nightly has, fixes the bug."""
+def fixed_in_nightly(fix, confirmed=False):
+    """What a comment says when the merged pull request fix, which the tested nightly has, fixes the bug. confirmed:
+    the reporter has said already that the problem is gone, so there is nothing left to ask them."""
     nightly = f"https://github.com/{builds.app_repo()}/releases/tag/{builds.TAG}"
+    if confirmed:
+        return f"**The fix is #{fix}**, which the [latest nightly build]({nightly}) has."
     return (f"**This should be fixed in the [latest nightly build]({nightly})** by #{fix}. Please try it and tell us if "
             "it still happens.")
+
+
+# What a comment says when it answers the last reply that may start a run (pending.reply_refused). The gate looks
+# for it in the bot's comments, so it changes there too.
+LAST_FOLLOW_UP = ("This was the bot's last follow-up of its own on this issue. A maintainer will need to take it from "
+                  "here, and can ask the bot for more with `/bot orcamon`.")
+
+# An issue that waits for information stays open when anyone but the reporter comments (the auto-close workflow), and
+# on an old issue the people who still have the bug are often not the one who reported it.
+OTHERS_CAN_REPLY = ("Others who have this problem can keep the issue open by commenting, ideally with the same "
+                    "details from their own setup.")
 
 
 def ending(status, closes):
@@ -134,10 +149,11 @@ def ending(status, closes):
         return labels.RESULT_MARK
     if status == "needs_info":
         return (f"{labels.NEEDS_INFO_MARK}\nThis issue will be closed automatically in {labels.NEEDS_INFO_DAYS} days "
-                "unless you reply with what's asked for above.")
+                f"unless you reply with what's asked for above. {OTHERS_CAN_REPLY}")
     if status == "answered":
         return (f"{labels.NEEDS_INFO_MARK}\nThe bot still needs what it asked for earlier to test this. This issue "
-                f"will be closed automatically in {labels.NEEDS_INFO_DAYS} days unless you reply with it.")
+                f"will be closed automatically in {labels.NEEDS_INFO_DAYS} days unless you reply with it. "
+                f"{OTHERS_CAN_REPLY}")
     return (f"{labels.CLOSE_MARK}\nThis issue will be closed automatically in {labels.CLOSE_DAYS} days.\n\n"
             "- If you agree, 👍 this comment.\n"
             "- To keep it open, 👎 this comment or reply. With a project file or the steps that show the problem, "

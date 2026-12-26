@@ -123,7 +123,8 @@ def is_open(issue):
 def will_close(record, issue, repo, number, fix=None, not_downloaded=()):
     """Whether the issue closes on this result unless someone objects or answers. It is decided here, not
     on Claude's word alone. When in doubt, no: the result is posted and the issue stays open. fix: the pull
-    request that fixes the bug in the tested build (confirmed_fix).
+    request that fixes the bug in the tested build (confirmed_fix), or True when the reporter has said that the
+    problem is gone (confirmed_resolution).
 
     A response that leaves the last verdict standing (answered) closes the issue when it is to the reporter
     and that verdict was a request for information the issue still waits for. After a maintainer's request
@@ -182,11 +183,19 @@ def changed_since_read(repo, number, issue):
 
 def not_reproduced_counts(record, issue, fix):
     """Whether "could not reproduce" settles the report, checked again with what Claude has no say in: the
-    issue form's own OS answer, and GitHub on the fix."""
+    issue form's own OS answer, and GitHub on what stands in for the file and the OS (fix: the merged fix, or
+    True for the reporter's word that the problem is gone)."""
     here, listed = common.this_os(), gate.issue_oses(issue.get("body"))
     if not hist.not_reproduced_problems(record, here, fixed=False) and (not listed or here in listed):
         return True
     return fix is not None and not hist.not_reproduced_problems(record, here, fixed=True)
+
+
+def confirmed_resolution(record, repo, number):
+    """Whether the reporter has said that the problem no longer happens, in the comment Claude names (resolved_in)
+    and GitHub confirms is theirs. That the comment says so is Claude's word: GitHub can't say."""
+    return (record.get("status") == "not_reproduced" and bool(record.get("resolved_in"))
+            and github.by_reporter(repo, record["resolved_in"], number))
 
 
 def confirmed_fix(record, repo, build):
@@ -197,6 +206,18 @@ def confirmed_fix(record, repo, build):
     if type(fix) is not int or fix < 1 or not commit or record.get("status") not in hist.FIXABLE:
         return None
     return fix if github.merged_into(repo, fix, commit) else None
+
+
+def moved_on_from_request(records, run, status):
+    """Whether this run's verdict replaces the bot's own request for information: its last posted result asked the
+    reporter for something, and this one is a verdict that asks for nothing. Then the label that request put on
+    comes off, so that the issue no longer reads as waiting for the reporter. A response that leaves the request
+    standing (answered) changes nothing."""
+    if status not in ("reproduced", "not_reproduced", "cannot_test_here", "out_of_scope"):
+        return False
+    verdicts = [r.get("status") for r in records if r.get("type") == "published" and not r.get("dry_run")
+                and r.get("run") != str(run) and r.get("status") != "answered"]
+    return bool(verdicts) and verdicts[-1] == "needs_info"
 
 
 def design(record, repo):
@@ -300,13 +321,15 @@ def comment_link(repo, number, request_id):
 
 
 def compose(record, verify, edir, idir, run, build, repo=None, number=None, commands=(), closes=False,
-            stays_open=True, fix=None, ruling=None):
+            stays_open=True, fix=None, ruling=None, last_follow_up=False, resolved=False):
     """(body, attachments) of the comment. Its ./name references become ./<run>-name, the files in
     evidence/, until post_comment has their addresses. closes: the issue closes on this result unless
     someone objects or answers (will_close), so the comment says so. stays_open: the issue is open, so an
     out-of-scope comment may say that it stays so. fix: the merged pull request that fixes the bug in the
     tested nightly (confirmed_fix), so the comment asks the reporter to try the nightly. ruling: the maintainer's
-    comment that says it works as designed (design), so this one opens with that."""
+    comment that says it works as designed (design), so this one opens with that. last_follow_up: the reporter's
+    replies start no more runs after this one, so the comment says who takes it from here. resolved: the reporter
+    has said that the problem is gone (confirmed_resolution), so the comment doesn't ask them to try the fix."""
     status = record["status"]
     if status == "out_of_scope":
         return texts.out_of_scope(record.get("scope_reason"), stays_open), []
@@ -338,7 +361,8 @@ def compose(record, verify, edir, idir, run, build, repo=None, number=None, comm
         handled = f"handled: {'request' if len(commands) == 1 else 'requests'} {links} · "
     footer = (f"<sub>orcamon · {build or 'nightly'} · {common.this_os()} {common.this_arch()} · {handled}"
               f"maintainers can rerun it with <code>/bot orcamon &lt;instructions&gt;</code></sub>")
-    body += f"\n\n{texts.fixed_in_nightly(fix)}" if fix else ""
+    body += f"\n\n{texts.fixed_in_nightly(fix, confirmed=resolved)}" if fix else ""
+    body += f"\n\n{texts.LAST_FOLLOW_UP}" if last_follow_up else ""
     body += "\n\n" + texts.ending(status, closes) + "\n\n" + footer
     # The check says whether its recording may be posted: a file of that name alone doesn't.
     video = os.path.join(edir, f"{run}-repro.mp4")
@@ -524,13 +548,20 @@ def publish(number, run, repo, dry, result=None):
     missed = (hist.last(records, "fetch", run) or {}).get("not_downloaded") or ()
     fix = confirmed_fix(record, repo, build)  # asked once: the notice, the label and the advice go together
     by_design = design(record, repo)
+    last = any(r.get("type") == "trigger" and r.get("run") == str(run) and r.get("last") for r in records)
+
+    answered_request = [labels.NEEDS_INFO] if moved_on_from_request(records, run, record["status"]) else []
 
     def result_text(closes):
         """(the comment, its files, the labels to add and to take off)"""
+        add, remove = labels.for_status(record["status"], closes, by_design)
         return (*compose(record, verify, edir, idir, run, build, repo, number, commands, closes=closes,
-                         stays_open=is_open(issue), fix=fix, ruling=record["ruled_in"] if by_design == "ruled" else None),
-                *labels.for_status(record["status"], closes, by_design))
-    closes = will_close(record, issue, repo, number, fix, missed)
+                         stays_open=is_open(issue), fix=fix, ruling=record["ruled_in"] if by_design == "ruled" else None,
+                         last_follow_up=last, resolved=resolved),
+                add, remove + answered_request)
+    resolved = confirmed_resolution(record, repo, number)
+    settled = fix or resolved or None
+    closes = will_close(record, issue, repo, number, settled, missed)
     body, attachments, add, remove = result_text(closes)
     reason = leaks(body)
     if reason:
@@ -555,7 +586,7 @@ def publish(number, run, repo, dry, result=None):
     try:
         uploaded = attach_media(repo, attachments, run)
         # The uploads can take minutes, in which the issue may have moved on.
-        if closes and not will_close(record, issue_now(repo, number), repo, number, fix, missed):
+        if closes and not will_close(record, issue_now(repo, number), repo, number, settled, missed):
             body, attachments, add, remove = result_text(False)
             result.update(body=body, labels=add)
         url, complete = post_comment(repo, number, body, *uploaded)

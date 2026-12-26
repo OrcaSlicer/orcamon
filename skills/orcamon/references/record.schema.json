@@ -71,7 +71,7 @@
       "items": {
         "type": "string"
       },
-      "description": "Required for needs_info: what the reporter should add, at most two things, the easiest first. Leave it out for not_reproduced.",
+      "description": "Required for needs_info: what the reporter should add, at most two things, the easiest first, each one thing to do. Leave it out for not_reproduced.",
       "maxItems": 2
     },
     "by_design": {
@@ -79,7 +79,7 @@
         "possible",
         "ruled"
       ],
-      "description": "For reproduced, when the behaviour may work as designed. possible: you think so, from what you saw; ruled: a maintainer has said so, in the comment that ruled_in links. The bot labels it bot_may_be_intended, and for ruled leaves out the label bug."
+      "description": "For reproduced, when the behaviour may work as designed. possible: something shows that it is meant to (the setting's own description, the wiki, a pull request's text, a comment in the source that states the purpose), which the comment names; ruled: a maintainer has said so, in the comment that ruled_in links. The bot labels it bot_may_be_intended, and for ruled leaves out the label bug."
     },
     "ruled_in": {
       "type": "string",
@@ -91,7 +91,7 @@
         "exact_steps",
         "stand_in"
       ],
-      "description": "Required for not_reproduced: what you tested with. reporter_files: the reporter's own project or model; exact_steps: the report's steps, which need no file; stand_in: anything else, such as a model you made or a related issue's file."
+      "description": "Required for not_reproduced: what you tested with. reporter_files: the reporter's own project or model; exact_steps: the report's steps, which need no file; stand_in: anything else, such as a model you made or a related issue's file, or nothing at all when the reporter's word (resolved_in) settles it."
     },
     "reporter_oses": {
       "type": "array",
@@ -110,8 +110,12 @@
     },
     "fixed_by": {
       "type": "integer",
-      "description": "For cannot_test_here, needs_info and not_reproduced: the merged pull request that fixes this bug, once you have checked that it is about this bug and that the build you tested contains it (step 5). The bot then asks the reporter to try the latest nightly, with a link; that is one of the two things a comment may ask for.",
+      "description": "For cannot_test_here, needs_info and not_reproduced: the merged pull request that fixes this bug, once you have checked that it is about this bug and covers what was reported, that the reporter's version didn't have it yet, and that the build you tested contains it (step 5). Leave it out when you can only say that it may be the fix. The bot then asks the reporter to try the latest nightly, with a link; that is one of the two things a comment may ask for.",
       "minimum": 1
+    },
+    "resolved_in": {
+      "type": "string",
+      "description": "For not_reproduced: the link to the comment on this issue in which the reporter says that the problem no longer happens for them, https://github.com/OrcaSlicer/OrcaSlicer/issues/<n>#issuecomment-<id>, when nobody else in the thread still has it on a version at least as new. Not when they only found a way past a defect that the app still has. Their word settles the report whatever the OS, the file or the hardware, as a merged fix does. GitHub is asked who wrote the comment."
     },
     "duplicate_of": {
       "type": "integer"

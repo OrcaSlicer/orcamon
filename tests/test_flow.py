@@ -221,6 +221,14 @@ class GateTest(TempHome):
         self.assertEqual((out["run"], out["react"], out["post"]), (False, 55, None))  # seen, and nothing posted
         self.assertIn("only thanks", out["reason"])
 
+    def test_no_reply_starts_a_run_after_the_bots_last_follow_up(self):
+        last = dict(self.RESULT, id=50, body=f"{labels.RESULT_MARK}\nIt needs a printer.\n\n{texts.LAST_FOLLOW_UP}")
+        out, question = self.reply("And with this file?", self.RESULT, last)
+        self.assertEqual((out["run"], out["react"], question), (False, None, None))  # not judged, so nothing closes on it
+        self.assertIn("a maintainer can start more", out["reason"])
+        quoted = {"id": 51, "body": "> " + texts.LAST_FOLLOW_UP, "user": {"login": "rep", "type": "User"}}
+        self.assertTrue(self.reply("And with this file?", self.RESULT, quoted)[0]["run"])
+
     def test_the_model_reads_everything_since_the_latest_result(self):
         older = dict(self.RESULT, id=40, body=f"{labels.RESULT_MARK}\nAn older result.")
         before = {"id": 45, "body": "before it", "user": {"login": "rep", "type": "User"}}
@@ -413,6 +421,12 @@ class PendingTest(TempHome):
         replies = [{"type": "trigger", "run": run, "kind": "reply"} for run in ("2", "3", "3", "4")]
         ended = [{"type": "claude", "run": run, "status": "answered"} for run in ("1", "2", "3", "4")]
         self.assertEqual([r["id"] for r in self.reply([opened, *replies[:3], *ended], comment)], ["reply-200"])
+        # The reply that starts the last of those runs is marked, so that its answer leaves nothing waiting.
+        self.assertEqual([r["last"] for r in self.reply([opened, *replies[:1], *ended], comment)], [False])
+        third = self.reply([opened, *replies[:3], *ended], comment)[0]
+        self.assertTrue(third["last"])
+        self.assertTrue(pending.trigger_record(third)["last"])
+        self.assertNotIn("last", pending.trigger_record(self.reply([opened], comment)[0]))
         self.assertEqual(self.reply([opened, *replies, *ended], comment), [])
         self.assertEqual([r["id"] for r in self.reply([opened, *replies, *ended[:3]], comment)], ["reply-200"])  # 4 failed
 
